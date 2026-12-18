@@ -211,7 +211,13 @@ jobs:
             if [ "$left" -lt 10 ]; then echo "::notice::残りの時間が少ないので、往復を終えます"; break; fi
             [ "$left" -gt 45 ] && left=45
             round_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-            timeout "${left}m" claude -p "全員を起動して" \
+            # いまの状態とやることを機械で計算して渡す（todo.py。LLM は使わない）。エージェントはまずこれを読み、
+            # やることがなければ GitHub を読みに行かずに終わる（トークンの節約。2026-12-18 依頼者）
+            export AGENTORG_TODO="$RUNNER_TEMP/todo.md"
+            python3 .github/scripts/todo.py --repo "$REPO" --agents .claude/agents --out "$AGENTORG_TODO" > /dev/null \
+              || echo "計算できなかった。いつもどおり GitHub を読んで確かめてください。" > "$AGENTORG_TODO"
+            # 親セッション（場）は起こすだけなので、いちばん軽いモデルと浅い考えで動かす。考えるのは各エージェント（定義の model・effort）
+            timeout "${left}m" claude -p "全員を起動して" --model haiku --effort low \
               --permission-mode acceptEdits \
               --allowedTools "Agent" "Read" "Write" "Edit" "Glob" "Grep" "Bash" \
               --output-format stream-json --verbose \
