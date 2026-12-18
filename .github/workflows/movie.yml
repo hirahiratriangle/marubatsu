@@ -1,0 +1,97 @@
+# 部隊の活動が完全に終わったら、制作の様子を動画（MP4）にする。
+#
+# 完全に終わった＝人間が作りたいものの Issue を閉じ（受け入れ）、10体全員がその Issue に
+# 「【名前】作業を終えた」と書いたとき（憲法第6条10）。最後の宣言のコメントで動く。手で動かすときは Issue の番号を渡す。
+# Issue を立てた時から終わりまでの出来事を、可視化ツールの録画の再生と同じ画面で 1 こまずつ撮り、
+# 発言を読み終えられるだけの時間ずつ見せる MP4 にして、リリース「制作の記録：#番号」に置く（git の履歴には入れない）。
+# 同じ Issue の動画がもうあれば作らない。エージェントは起こさない。
+# このファイルは起こす仕組みの一部で、人間だけが変える（憲法第4条6）。
+name: movie
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: 作りたいものの Issue の番号
+        required: true
+
+permissions:
+  contents: write
+  issues: read
+  pull-requests: read
+  actions: read
+
+concurrency:
+  group: agents-movie
+  cancel-in-progress: false
+
+jobs:
+  movie:
+    # 閉じた Issue（PR ではない）への「作業を終えた」の宣言のときだけ
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.pull_request == null && github.event.issue.state == 'closed' &&
+       contains(github.event.comment.body, '作業を終えた'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE: ${{ github.event.inputs.issue || github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout: |
+            .claude/agents
+            .github/scripts
+
+      - name: 完全に終わったかを確かめる
+        id: done
+        run: |
+          set -euo pipefail
+          TAG="movie-issue-$ISSUE"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "動画はもうある：$TAG"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          state=$(gh issue view "$ISSUE" -R "$GITHUB_REPOSITORY" --json state --jq .state)
+          if [ "$state" != "CLOSED" ]; then
+            echo "Issue #$ISSUE はまだ閉じていない"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          bodies=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" --jq '.[].body')
+          missing=""
+          for f in .claude/agents/*.md; do
+            n=$(basename "$f" .md)
+            printf '%s\n' "$bodies" | grep -q "^【$n】作業を終えた" || missing="$missing $n"
+          done
+          if [ -n "$missing" ]; then
+            echo "まだ宣言していない：$missing"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "全員が作業を終えた：#$ISSUE"
+          echo "go=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: 撮る用意（日本語の字体・ffmpeg・puppeteer-core）
+        if: steps.done.outputs.go == 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk ffmpeg >/dev/null
+          SHOT="$RUNNER_TEMP/shot"
+          mkdir -p "$SHOT" && npm install --prefix "$SHOT" --no-save --silent puppeteer-core
+          echo "AGENTORG_SHOT_DIR=$SHOT" >> "$GITHUB_ENV"
+          echo "CHROME=$(command -v google-chrome || command -v chromium)" >> "$GITHUB_ENV"
+
+      - name: 動画にする
+        if: steps.done.outputs.go == 'true'
+        run: |
+          node .github/scripts/film-data.mjs --issue "$ISSUE" --out "$RUNNER_TEMP/film-data.js"
+          node .github/scripts/movie.mjs --data "$RUNNER_TEMP/film-data.js" --out "$RUNNER_TEMP/movie-issue-$ISSUE.mp4"
+
+      - name: リリースに置く
+        if: steps.done.outputs.go == 'true'
+        run: |
+          title=$(gh issue view "$ISSUE" -R "$GITHUB_REPOSITORY" --json title --jq .title)
+          gh release create "${{ steps.done.outputs.tag }}" "$RUNNER_TEMP/movie-issue-$ISSUE.mp4" -R "$GITHUB_REPOSITORY" \
+            --target main --title "制作の記録：#$ISSUE $title" \
+            --notes "作りたいもの #$ISSUE を Issue に立てた時から、10体全員が作業を終えるまでの部隊の様子です（可視化ツールの録画と同じ画面）。movie.yml が作りました。"
+          echo "置いた：https://github.com/$GITHUB_REPOSITORY/releases/tag/${{ steps.done.outputs.tag }}"

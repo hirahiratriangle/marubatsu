@@ -1,8 +1,8 @@
 // 部隊の様子を 1 こま録画する（agents.yml が起動の終わりに呼ぶ）。
-// 可視化ツール（プラグイン agentorg の dashboard/src/record.js）から npm run build:recorder で作ったもの。直接直さない。
+// 可視化ツール（プラグイン agentorg の dashboard/src/）から npm run build:recorder で作ったもの。直接直さない。
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync, existsSync, statSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, statSync, readdirSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join, dirname } from "node:path";
 import { gzipSync } from "node:zlib";
 const RAW_VERSION = 1;
 async function list(get, path, pages = 5) {
@@ -73,24 +73,6 @@ async function fetchRaw(get, days, now = /* @__PURE__ */ new Date()) {
     prs
   };
 }
-const SNAPSHOTS = "snapshots";
-function digestBody(raw) {
-  const { fetchedAt, since, ...rest } = raw;
-  return JSON.stringify(rest);
-}
-function jstDay(iso) {
-  return new Date(Date.parse(iso) + 9 * 36e5).toISOString().slice(0, 10);
-}
-function snapshotPath(iso, digest) {
-  const stamp = iso.replace(/\.\d+Z$/, "Z").replace(/:/g, "-");
-  return `${SNAPSHOTS}/${jstDay(iso)}/${stamp}-${digest.slice(0, 12)}.json.gz`;
-}
-function parseSnapshotName(name) {
-  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})Z-([0-9a-f]{12})\.json\.gz$/.exec(name);
-  if (!m) return { at: null };
-  return { at: `${m[1]}T${m[2]}:${m[3]}:${m[4]}Z`, digest: m[5] };
-}
-const DAYS = 14;
 function localRecords(records, path, raw) {
   const rel = decodeURIComponent(path.replace(/^\/contents\//, "").replace(/\?ref=records$/, ""));
   const full = join(records, rel);
@@ -122,6 +104,24 @@ function makeGet(repo, token, records = null) {
     return raw ? r.text() : r.json();
   };
 }
+const SNAPSHOTS = "snapshots";
+function digestBody(raw) {
+  const { fetchedAt, since, ...rest } = raw;
+  return JSON.stringify(rest);
+}
+function jstDay(iso) {
+  return new Date(Date.parse(iso) + 9 * 36e5).toISOString().slice(0, 10);
+}
+function snapshotPath(iso, digest) {
+  const stamp = iso.replace(/\.\d+Z$/, "Z").replace(/:/g, "-");
+  return `${SNAPSHOTS}/${jstDay(iso)}/${stamp}-${digest.slice(0, 12)}.json.gz`;
+}
+function parseSnapshotName(name) {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})Z-([0-9a-f]{12})\.json\.gz$/.exec(name);
+  if (!m) return { at: null };
+  return { at: `${m[1]}T${m[2]}:${m[3]}:${m[4]}Z`, digest: m[5] };
+}
+const DAYS = 14;
 function lastDigest(records) {
   let days = [];
   try {
