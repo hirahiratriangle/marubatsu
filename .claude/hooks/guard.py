@@ -23,7 +23,7 @@ PROTECTED_FILES = {
     "docs/records/guard-log.jsonl",
 }
 PROTECTED_DIRS = (".claude/agents/", ".claude/hooks/",
-                  # エージェントを起こす仕組み（起こす条件・止めるスイッチ・上限）。第4条6
+                  # エージェントを起こす仕組み（起こす条件・止めるスイッチ・往復の数）。第4条6
                   ".github/workflows/", ".github/scripts/")
 # コマンドの中で保護されたファイルを指す文字列
 PROTECTED_NAMES = ("CONSTITUTION.md", "CLAUDE.md", "AGENTS.md", ".claude/agents",
