@@ -32,6 +32,7 @@ jobs:
         run: |
           python3 .claude/hooks/test_guard.py
           python3 .github/scripts/test_records.py
+          python3 .github/scripts/test_todo.py
 
       - name: アプリのテスト（test.sh）
         run: |
