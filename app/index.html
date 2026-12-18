@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>まるばつゲーム</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<h1>まるばつゲーム</h1>
+<fieldset id="settings">
+<legend>せってい</legend>
+<label>あなたの印
+<select id="mark"><option value="○">○</option><option value="×">×</option></select></label>
+<label>コンピューターの強さ
+<select id="level"><option value="easy">よわい</option><option value="normal">ふつう</option><option value="hard">つよい</option></select></label>
+<p class="note">「はじめる」を押した時点の設定で始まります。先手は毎回交代します（最初は遊ぶ人から）。</p>
+</fieldset>
+<p id="status" role="status" aria-live="polite"></p>
+<div id="board"></div>
+<button id="reset" type="button" hidden>はじめる</button>
+<script src="game.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+body { font-family: sans-serif; text-align: center; margin: 2rem 1rem; }
+#board { display: grid; grid-template-columns: repeat(3, 5.5rem); gap: .4rem; justify-content: center; margin: 1rem auto; }
+.cell { width: 5.5rem; height: 5.5rem; font-size: 2.6rem; background: #fff; border: 2px solid #333; border-radius: .4rem; cursor: pointer; color: #111; }
+.cell:disabled { cursor: default; color: #111; }
+.cell.win { background: #ffe38a; }
+.cell:focus-visible, #reset:focus-visible { outline: 3px solid #1a5fb4; outline-offset: 2px; }
+#status { font-size: 1.2rem; min-height: 1.6em; }
+#reset { font-size: 1.1rem; padding: .5rem 1.2rem; }
+#settings { max-width: 22rem; margin: 0 auto 1rem; border: 1px solid #999; border-radius: .4rem; }
+#settings label { display: block; margin: .4rem 0; }
+#settings select { font-size: 1rem; margin-left: .4rem; }
+#settings .note { font-size: .85rem; margin: .4rem 0 0; }
