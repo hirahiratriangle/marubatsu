@@ -1,6 +1,8 @@
 (function () {
-  var HUMAN = '○', CPU = '×';
-  var board, over, timer;
+  var HUMAN = '○', CPU = '×', level = 'easy';
+  var board, over, timer, humanFirst = false; // start() で毎回交代（最初は遊ぶ人から）
+  var markEl = document.getElementById('mark');
+  var levelEl = document.getElementById('level');
   var boardEl = document.getElementById('board');
   var statusEl = document.getElementById('status');
   var resetEl = document.getElementById('reset');
@@ -20,10 +22,25 @@
 
   function start() {
     clearTimeout(timer);
+    timer = null;
+    HUMAN = markEl.value;
+    CPU = Game.other(HUMAN);
+    level = levelEl.value;
+    humanFirst = !humanFirst;
     board = Game.newBoard();
     over = false;
     resetEl.hidden = true;
-    render('あなたの番です（あなたは' + HUMAN + '）');
+    if (humanFirst) render('あなたの番です（あなたは' + HUMAN + '）');
+    else computerTurn();
+  }
+
+  function computerTurn() {
+    render('コンピューターの番です（' + CPU + '）');
+    timer = setTimeout(function () {
+      timer = null;
+      board = Game.place(board, Game.computerMove(board, null, { level: level, mark: CPU }), CPU);
+      if (!finish()) render('あなたの番です（あなたは' + HUMAN + '）');
+    }, 400);
   }
 
   function render(message) {
@@ -56,12 +73,7 @@
     if (!next) return;
     board = next;
     if (finish()) return;
-    render('コンピューターの番です（' + CPU + '）');
-    timer = setTimeout(function () {
-      timer = null;
-      board = Game.place(board, Game.computerMove(board), CPU);
-      if (!finish()) render('あなたの番です（あなたは' + HUMAN + '）');
-    }, 400);
+    computerTurn();
   }
 
   start();

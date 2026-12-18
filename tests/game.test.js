@@ -30,6 +30,22 @@ for (let n = 0; n < 200; n++) {
 }
 assert.strictEqual(G.computerMove(draw), -1);
 
+// 強さ：ふつう・つよいは自分の勝ちを取り、ふつうは相手の勝ちを止める
+const o = (level) => ({ level: level, mark: '×' });
+assert.strictEqual(G.computerMove(['×','×',null,'○','○',null,null,null,null], null, o('normal')), 2);
+assert.strictEqual(G.computerMove(['○','○',null,null,'×',null,null,null,null], null, o('normal')), 2);
+assert.strictEqual(G.computerMove(['○','○',null,null,'×',null,null,null,null], null, o('hard')), 2);
+// つよいは負けない：ランダムな相手と300回
+for (let n = 0; n < 300; n++) {
+  let bd = G.newBoard(), turn = n % 2 ? '×' : '○';
+  while (!G.winner(bd) && !G.isFull(bd)) {
+    const m = turn === '×' ? G.computerMove(bd, null, o('hard')) : G.computerMove(bd);
+    bd = G.place(bd, m, turn); turn = G.other(turn);
+  }
+  const w = G.winner(bd);
+  assert(!w || w.mark === '×');
+}
+
 // A1/A11 外部URLを読み込まない
 ['index.html','app.js','style.css','game.js'].forEach(f => {
   const t = fs.readFileSync(__dirname + '/../app/' + f, 'utf8');

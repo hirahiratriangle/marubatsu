@@ -6,3 +6,7 @@ body { font-family: sans-serif; text-align: center; margin: 2rem 1rem; }
 .cell:focus-visible, #reset:focus-visible { outline: 3px solid #1a5fb4; outline-offset: 2px; }
 #status { font-size: 1.2rem; min-height: 1.6em; }
 #reset { font-size: 1.1rem; padding: .5rem 1.2rem; }
+#settings { max-width: 22rem; margin: 0 auto 1rem; border: 1px solid #999; border-radius: .4rem; }
+#settings label { display: block; margin: .4rem 0; }
+#settings select { font-size: 1rem; margin-left: .4rem; }
+#settings .note { font-size: .85rem; margin: .4rem 0 0; }
