@@ -30,6 +30,7 @@
     board = Game.newBoard();
     over = false;
     resetEl.hidden = true;
+    resetEl.textContent = 'もう一度遊ぶ';
     if (humanFirst) render('あなたの番です（あなたは' + HUMAN + '）');
     else computerTurn();
   }
@@ -76,5 +77,10 @@
     computerTurn();
   }
 
-  start();
+  // 最初は始めない。印と強さを選んで「はじめる」を押すと始まる
+  board = Game.newBoard();
+  over = true;
+  render('印と強さを選んで「はじめる」を押してください');
+  resetEl.textContent = 'はじめる';
+  resetEl.hidden = false;
 })();
