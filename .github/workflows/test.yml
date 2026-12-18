@@ -1,0 +1,42 @@
+# PR と main への push でテストを流す。main と develop のルールセットで、このチェック（test）が
+# 通らないとマージできないようにしてある。
+#
+# このファイルは起こす仕組みと同じく人間だけが変える（エージェントは .github/ を書き換えられない）。
+# そのため、アプリのテストはルートの test.sh に書く。test.sh はエージェントも書ける。
+# test.sh がなければ、エージェント部隊の仕組みのテストだけを流す。
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+  # 手で流すとき。ルールセットで test を必須にするとき、一度も流れていないと候補に出ないので、そのときに使う
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: エージェント部隊の仕組みのテスト
+        run: |
+          python3 .claude/hooks/test_guard.py
+          python3 .github/scripts/test_records.py
+
+      - name: アプリのテスト（test.sh）
+        run: |
+          if [ -f test.sh ]; then
+            sh test.sh
+          else
+            echo "test.sh がないので、アプリのテストは流していない"
+          fi
