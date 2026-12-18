@@ -5,7 +5,7 @@
 # 誰も選ばない（第11条R2）。どのエージェントがどの順番で動くかといった筋書きは、ここには書かない。
 #
 # 仕組みが持つのは、起こす・止める・守る・受け入れる、とそれを残すことだけ。
-#   止める：変数 AGENTS_ENABLED が true のときだけ動く。1日（日本時間）12回まで
+#   止める：変数 AGENTS_ENABLED が true のときだけ動く。1日の回数の上限はない（2026-12-18 依頼者。繰り返しはエージェントが人間に確かめる。憲法第6条13）
 #   往復  ：全員が動き終えたとき、そのあいだに誰かが書いていれば、続けて全員を起こす（MAX_ROUNDS 回まで）
 #   守る  ：出来事を起こした人が、このリポジトリに書き込める人でなければ起こさない（第6条2）。
 #           動くのは main の定義（pull_request_target）
@@ -43,7 +43,6 @@ permissions:
   contents: read
 
 env:
-  DAILY_LIMIT: '12'
   # 1回の起動の中で、続けて全員を起こす回数の上限（第6条5）。全員が動き終えたとき、そのあいだに
   # Issue・PR・コメントが動いていれば、続けてもう一度全員を起こす。誰も書かなければそこで終わる
   MAX_ROUNDS: '3'
@@ -138,18 +137,13 @@ jobs:
           git -C "$RECORDS" config user.name "marubatsu 起こす仕組み"
           git -C "$RECORDS" config user.email "records@marubatsu.invalid"
 
-      - name: 上限を確かめ、起動の始まりを残す
+      - name: 起こすかを確かめ、起動の始まりを残す
         id: limit
         env:
           GH_TOKEN: ${{ secrets.AGENTS_GH_TOKEN }}
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
         run: |
-          n=$(python3 .github/scripts/records.py count --records "$RECORDS")
-          if [ "$n" -ge "$DAILY_LIMIT" ]; then
-            echo "::notice::今日はもう ${n} 回起こしたので、起こしません（上限 ${DAILY_LIMIT} 回）"
-            echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
           # 出来事で起こされたとき：前の起動の最後の往復のあとに何も動いていなければ、起こさない
           # （前の起動の中ですでに応えた出来事で、もう一度全員を起こさないため。定時と手で流したときは見ない）
           case "$EVENT" in
