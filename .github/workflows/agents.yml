@@ -161,7 +161,8 @@ jobs:
             --run-id "${{ github.run_id }}" --event "${{ github.event_name }}"
           git -C "$RECORDS" add -A
           git -C "$RECORDS" commit -q -m "起こす：${{ github.run_id }}（${{ github.event_name }}）"
-          git -C "$RECORDS" push -q origin records
+          # movie.yml が先に書き込んでいたら、取り込み直して、もう一度送る
+          git -C "$RECORDS" push -q origin records || { git -C "$RECORDS" pull -q --rebase origin records && git -C "$RECORDS" push -q origin records; }
           echo "go=true" >> "$GITHUB_OUTPUT"
           echo "start=$(date +%s)" >> "$GITHUB_OUTPUT"
 
@@ -197,6 +198,8 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           GH_TOKEN: ${{ secrets.AGENTS_GH_TOKEN }}
           REPO: ${{ github.repository }}
+          # 1 往復で使ってよい量（点）。人間がリポジトリの変数 AGENTS_BUDGET で決める。なければ allocate.py の既定
+          AGENTORG_BUDGET: ${{ vars.AGENTS_BUDGET }}
         run: |
           set +e
           : > "$RUNNER_TEMP/parent.jsonl"; : > "$RUNNER_TEMP/parent.err"
@@ -215,6 +218,14 @@ jobs:
             export AGENTORG_TODO="$RUNNER_TEMP/todo.md"
             python3 .github/scripts/todo.py --repo "$REPO" --agents .claude/agents --out "$AGENTORG_TODO" > /dev/null \
               || echo "計算できなかった。いつもどおり GitHub を読んで確かめてください。" > "$AGENTORG_TODO"
+            # 各エージェントのモデルと考える深さを、部隊の重み（develop の docs/backlog/models.md）と枠から計算し、
+            # この作業場所の定義に書く（コミットしない。憲法第6条16）。計算できなければ、定義のままで起こす
+            git fetch -q origin develop || true
+            git show origin/develop:docs/backlog/models.md > "$RUNNER_TEMP/models.md" 2>/dev/null || rm -f "$RUNNER_TEMP/models.md"
+            chosen=$(python3 .github/scripts/allocate.py apply --records "$RECORDS" --models "$RUNNER_TEMP/models.md" --agents .claude/agents) \
+              || { chosen="割り当てを計算できなかったので、前のままで起こす"; echo "::warning::$chosen"; }
+            echo "$chosen"
+            printf '\n## 割り当て\n\n- %s\n' "$chosen" >> "$AGENTORG_TODO"
             # 親セッション（場）は起こすだけなので、いちばん軽いモデルと浅い考えで動かす。考えるのは各エージェント（定義の model・effort）
             timeout "${left}m" claude -p "全員を起動して" --model haiku --effort low \
               --permission-mode acceptEdits \
@@ -265,9 +276,13 @@ jobs:
             --parent "$RUNNER_TEMP/parent.jsonl" --transcripts "$HOME/.claude/projects" \
             --guard-diff "$RUNNER_TEMP/guard-diff.jsonl" --stderr "$RUNNER_TEMP/parent.err" \
             --rounds "${{ steps.run.outputs.rounds }}" --last-round-start "${{ steps.run.outputs.round_start }}"
+          # エージェントごと・モデルごとの使った量（数だけ。会話の中身は書かない）
+          python3 .github/scripts/allocate.py record --records "$RECORDS" --transcripts "$HOME/.claude/projects" \
+            --run-id "${{ github.run_id }}" || echo "::warning::使った量を数えられなかった"
           git -C "$RECORDS" add -A
           git -C "$RECORDS" commit -q -m "記録：${{ github.run_id }}（${{ github.event_name }}）" || true
-          git -C "$RECORDS" push -q origin records
+          # movie.yml が先に書き込んでいたら、取り込み直して、もう一度送る
+          git -C "$RECORDS" push -q origin records || { git -C "$RECORDS" pull -q --rebase origin records && git -C "$RECORDS" push -q origin records; }
           if [ -n "$PRIVATE" ]; then
             git -C "$PRIVATE" add -A
             git -C "$PRIVATE" commit -q -m "会話の記録：${{ github.run_id }}（${{ github.event_name }}）" || true

@@ -49,7 +49,8 @@ EMAIL_OK = re.compile(r"(^|\.)(example\.(com|net|org|jp)|example|test|invalid|lo
 REDIRECT = re.compile(r"(?<![0-9&>])>>?\s*([^\s;|&]+)")
 # 動かしてよい仕組みの道具（読むだけ・画像を作るだけ）。道具の場所は保護されたファイルの名前を含むが、動かすだけなら止めない。
 # 引数（画像の置き場所など）に保護されたファイルの名前があれば、ふつうどおり止める
-RUNNABLE_TOOLS = re.compile(r"\bnode\s+(\./)?\.github/scripts/screenshot\.mjs\b|\bpython3\s+(\./)?\.github/scripts/backlog\.py\b")
+RUNNABLE_TOOLS = re.compile(r"\bnode\s+(\./)?\.github/scripts/screenshot\.mjs\b|\bpython3\s+(\./)?\.github/scripts/backlog\.py\b"
+                            r"|\bpython3\s+(\./)?\.github/scripts/allocate\.py\s+(show|check)\b")
 WRITE_VERBS = re.compile(
     r"\b(sed\s+(-\w+\s+)*-\w*i|perl\s+(-\w+\s+)*-\w*i|mv|rm|cp|tee|truncate|dd|ln|chmod|install)\b"
     r"|\bgit\s+(checkout|restore|rm|mv|apply|stash)\b"
