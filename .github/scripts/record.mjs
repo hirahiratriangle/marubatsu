@@ -1,4 +1,4 @@
-// 部隊の様子を 1 こま録画する（agents.yml が起動の終わりに呼ぶ）。
+// 部隊の様子を 1 こま録画する（すべての活動が終わったときに movie.yml が呼ぶ）。
 // 可視化ツール（プラグイン agentorg の dashboard/src/）から npm run build:recorder で作ったもの。直接直さない。
 import { createHash } from "node:crypto";
 import { existsSync, statSync, readdirSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";

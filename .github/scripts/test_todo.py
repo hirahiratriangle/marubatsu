@@ -77,6 +77,38 @@ case("開いている人間の Issue の人間のコメントを全員に出す"
 case("名乗りのない題は人間", todo.author_of("作る"), None)
 case("宛先から始まるものは人間ではない", todo.author_of("【宛先：a】です"), "?")
 
+# バックログと反復（事実だけ）
+REQ = "## 受け入れ条件\n- A1 置ける\n- A2 勝てる\n"
+mark = todo.backlog.mark_of("A1", todo.backlog.items_of(REQ)[0])
+row = lambda m: f"| A1 | 1 | 1 | 済 | a.js | t.js | {m} |\n| A2 | 2 | | 未 | | | |\n"  # noqa: E731
+goal = issue(20, "作る", [])
+fine = todo.backlog.check({20: REQ}, {20: row(mark)})
+case("済の数と残りの条件", todo.progress([goal], fine), ["バックログ #20：済 1/2、残り A2"])
+case("古いままの条件", todo.progress([goal], todo.backlog.check({20: REQ}, {20: row("0000000")})),
+     ["バックログ #20：済 1/2、残り A2、古いまま A1"])
+case("閉じた作りたいもののバックログは出さない", todo.progress([issue(20, "作る", [], state="closed")], fine), [])
+loop = issue(21, "【youken】反復 1：置ける", [(T(1), "【test】確かめ：動いた"), (T(2), "【seika】賛成"), (T(3), "【kaizen】振り返り：よい")])
+case("反復の確かめと振り返り", todo.progress([loop], {}), ["反復 #21：確かめを書いた test、振り返り 済"])
+case("閉じた反復は出さない", todo.progress([dict(loop, state="closed")], {}), [])
+
+# 運用記録（kiroku）：受け入れのあとに書き、マージされてから作業を終える
+NK = ["a", "kiroku"]
+closed = issue(30, "作る", [(T(1), "【a】作業を終えた")], state="closed", human_closed=True)
+rec = lambda **k: dict(pr(31, "【kiroku】運用記録：#30 作る", [(T(4), "【a】賛成")], T(3)), **k)  # noqa: E731
+head = lambda *x: [y.split("：")[0] for y in todo.compute(NK, list(x), NOW)[0]["kiroku"]]  # noqa: E731
+case("受け入れのあと、まず運用記録を書く", head(closed), ["運用記録を書く"])
+case("記録のPRが開いているあいだは、終えたと書かない", head(closed, rec()), ["マージできる"])
+case("記録がマージされたら、作業を終えたと書く", head(closed, rec(state="closed", merged=True)), ["作業を終えたと書く"])
+case("マージされずに閉じた記録は、ないものとみなす", head(closed, rec(state="closed")), ["運用記録を書く"])
+case("別の番号の記録は数えない", head(closed, rec(title="【kiroku】運用記録：#3 作る", state="closed", merged=True)), ["運用記録を書く"])
+case("終えた kiroku には出さない", head(dict(closed, said=closed["said"] + [(T(2), "【kiroku】作業を終えた")])), [])
+
+# 止まっているもの
+old = dict(issue(32, "【a】相談", [(T(0), "【a】本文")]), labels=["意見割れ"])
+case("ラベルと、動いていない日数", todo.compute(N, [old], datetime(2026, 12, 21, 1, 0, tzinfo=timezone.utc))[1],
+     ["開いている Issue：#32「【a】相談」（a）［意見割れ］、最後の書き込みから 3 日"])
+case("1 日たっていなければ日数を出さない", "最後の書き込み" in todo.compute(N, [old], NOW)[1][0], False)
+
 print(f"{ok + len(ng)}件中 {ok}件が想定どおり")
 for x in ng:
     print("NG", x)

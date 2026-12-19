@@ -13,8 +13,7 @@
 #           公開の records には残さず、記録用の非公開リポジトリ（変数 RECORDS_REPO・Secrets RECORDS_TOKEN）があればそこに残す
 #   撮る  ：エージェントが作った Web 画面を画像にして確かめられるよう、日本語の字体と puppeteer-core を用意する
 #           （.github/scripts/screenshot.mjs）
-#   録画  ：起動の終わりの様子を、可視化ツールで再生できるよう records ブランチの snapshots/ に残す
-#           （.github/scripts/record.mjs。前と同じ姿なら残さない。失敗しても起動は止めない）
+#   録画  ：ここでは作らない。すべての活動が終わったときに、movie.yml が動画といっしょに 1 回だけ作る
 # このファイルと .github/scripts/ は、人間だけが変えられる（第4条6。guard.py が止める）。
 #
 # 動かすには、このリポジトリに次のものが要る（持ち主の hirahiratriangle が入れる）。
@@ -266,8 +265,6 @@ jobs:
             --parent "$RUNNER_TEMP/parent.jsonl" --transcripts "$HOME/.claude/projects" \
             --guard-diff "$RUNNER_TEMP/guard-diff.jsonl" --stderr "$RUNNER_TEMP/parent.err" \
             --rounds "${{ steps.run.outputs.rounds }}" --last-round-start "${{ steps.run.outputs.round_start }}"
-          # 可視化ツールの録画（読むだけ。records ブランチのものは作業場所から読む）
-          GH_TOKEN="$AGENTS_GH_TOKEN" node .github/scripts/record.mjs --records "$RECORDS" || echo "::warning::録画できなかった"
           git -C "$RECORDS" add -A
           git -C "$RECORDS" commit -q -m "記録：${{ github.run_id }}（${{ github.event_name }}）" || true
           git -C "$RECORDS" push -q origin records

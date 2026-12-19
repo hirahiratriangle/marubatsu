@@ -16,11 +16,16 @@ GitHub を読みに行かずに終わる（読む量を減らし、トークン�
 - 応える：開いている Issue・PR の【宛先：名前】のあるコメントで、その場所に名前の者がそのあと書いていないもの（第6条7）
 - 意見を読む：自分が出した Issue・PR に、自分が最後に書いたあと、ほかの者や人間が書いたもの（第6条7）
 - 作業を終えたと書く：人間が立てて閉じた Issue（作りたいもの）に、まだ「【名前】作業を終えた」がない者。
-  全員がそろったら、chousei がそろったことを書く（第6条10）
+  全員がそろったら、chousei がそろったことを書く（第6条10）。
+  kiroku には、先に運用記録を書くことを出し、そのPRがマージされてから出す（第13条）
+- 止まっているもの（全員の欄に事実だけ）：開いている Issue・PR のラベルと、最後の書き込みから 1 日以上たったもの
 - 人間の指示：開いている人間の Issue と、そこへの人間のコメント（第6条12）
+- バックログと反復（全員の欄に事実だけ）：develop のバックログの「済」の数・残りの条件・古いままの条件、
+  開いている反復の Issue に、確かめと振り返りを誰が書いたか（第6条14・15）。次に誰が何をするかは書かない
 確かめられなかったときは、その旨を書き、エージェントはいつもどおり GitHub を読む（止まるより続ける）。
 """
 import argparse
+import base64
 import json
 import os
 import re
@@ -28,10 +33,18 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import backlog  # noqa: E402
+
 STANCE = re.compile(r"\s*【([^】]+)】\s*(賛成|反対|意見なし)")
 NAMED = re.compile(r"\s*【([a-z]+)】")
 TO = re.compile(r"【宛先：([a-z]+)】")
 DONE = re.compile(r"\s*【([a-z]+)】\s*作業を終えた")
+ITERATION = re.compile(r"\s*【youken】\s*反復")
+CHECKED = re.compile(r"\s*【([a-z]+)】\s*確かめ")
+REVIEWED = re.compile(r"\s*【kaizen】\s*振り返り")
+CHECKERS = ("test", "riyousha", "seika")
+RECORD = re.compile(r"\s*【kiroku】\s*運用記録：\s*#(\d+)(?!\d)")
 DAYS = 14
 JST = timezone(timedelta(hours=9))
 
@@ -81,11 +94,25 @@ def stances(said, names, last_commit):
     return out
 
 
+def still(it, said, now):
+    """最後の書き込みから 1 日以上たっていれば、その日数。"""
+    last = max([t for t, _ in said] + [t for t in (it.get("created"), it.get("last_commit")) if t], default=None)
+    days = (now - last).days if last else 0
+    return f"、最後の書き込みから {days} 日" if days >= 1 else ""
+
+
 def compute(names, items, now):
     """items：Issue・PR ごとの辞書（number・title・state・pr・base・closed_by_human・said（(日時, 本文) の並び）・last_commit）。
     戻り値：{名前: [やること]}・全員向けの欄（[行]）"""
     todo = {n: [] for n in names}
     shared = []
+    # 運用記録のPR：{作りたいものの番号: 開いているか・マージされたか}。マージされずに閉じたものは、ないものとみなす
+    records = {}
+    for it in items:
+        m = RECORD.match(it["title"]) if it["pr"] else None
+        if m and (it.get("merged") or it["state"] == "open"):
+            num = int(m.group(1))
+            records[num] = "merged" if it.get("merged") or records.get(num) == "merged" else "open"
     for it in items:
         num, title = it["number"], it["title"]
         who = author_of(title)
@@ -104,7 +131,8 @@ def compute(names, items, now):
             if against and who in names:
                 todo[who].append(f"反対に応える：{ref}（反対：{'・'.join(against)}）")
         if it["state"] == "open":
-            shared.append(f"開いている{'PR' if it['pr'] else ' Issue'}：{ref}" + ("（人間）" if who is None else f"（{who}）"))
+            shared.append(f"開いている{'PR' if it['pr'] else ' Issue'}：{ref}" + ("（人間）" if who is None else f"（{who}）")
+                          + "".join(f"［{x}］" for x in it.get("labels", [])) + still(it, said, now))
         # 宛先：書かれたあと、その場所に宛先の者が書いていなければ（開いているものだけ。閉じた場所の相談は終わっている）
         for t, body in (said if it["state"] == "open" else []):
             for n in set(TO.findall(body or "")):
@@ -122,7 +150,10 @@ def compute(names, items, now):
         if not it["pr"] and who is None and it["state"] == "closed" and it.get("closed_by_human"):
             done = {DONE.match(b).group(1) for t, b in said if DONE.match(b or "")}
             for n in names:
-                if n not in done:
+                if n == "kiroku" and n not in done and records.get(num) != "merged":
+                    if num not in records:
+                        todo[n].append(f"運用記録を書く：{ref}（人間が閉じた。PRの題は「【kiroku】運用記録：#{num} …」）")
+                elif n not in done:
                     todo[n].append(f"作業を終えたと書く：{ref}（人間が閉じた。まだ書いていない）")
             if "chousei" in todo and set(names) <= done:
                 last_done = max(t for t, b in said if DONE.match(b or ""))
@@ -138,6 +169,54 @@ def compute(names, items, now):
     return todo, shared
 
 
+def progress(items, backs):
+    """バックログと反復の、いまの事実（全員の欄の行）。backs は backlog.check の結果"""
+    lines = []
+    titles = {it["number"]: it for it in items}
+    for num, r in backs.items():
+        it = titles.get(num)
+        # 閉じた作りたいものは、古いままのところがあるときだけ出す
+        if not r["rows"] or (not r["problems"] and (it is None or it["state"] != "open")):
+            continue
+        left = [x["key"] for x in r["rows"] if x["state"] != "済"]
+        line = f"バックログ #{num}：済 {len(r['rows']) - len(left)}/{len(r['rows'])}"
+        if left:
+            line += f"、残り {'・'.join(left)}"
+        if r["stale"]:
+            line += f"、古いまま {'・'.join(r['stale'])}"
+        if len(r["problems"]) > len(r["stale"]):
+            line += f"、ほかの食い違い {len(r['problems']) - len(r['stale'])} 件"
+        lines.append(line)
+    for it in items:
+        if it["pr"] or it["state"] != "open" or not ITERATION.match(it["title"]):
+            continue
+        done = {m.group(1) for _, b in it["said"] for m in [CHECKED.match(b or "")] if m}
+        yes = [n for n in CHECKERS if n in done]
+        review = "済" if any(REVIEWED.match(b or "") for _, b in it["said"]) else "まだ"
+        lines.append(f"反復 #{it['number']}：確かめを書いた {'・'.join(yes) or 'なし'}、振り返り {review}")
+    return lines
+
+
+def fetch_backlog(repo):
+    """develop の要件とバックログを読んで、食い違いを数える。まだなければ空"""
+    def read(d, pattern):
+        try:
+            files = gh(f"repos/{repo}/contents/{d}?ref=develop")
+        except RuntimeError as e:
+            if "404" in str(e):
+                return {}
+            raise
+        out = {}
+        for f in files:
+            m = pattern.fullmatch(f["name"])
+            if m:
+                text = base64.b64decode(gh(f"repos/{repo}/contents/{d}/{f['name']}?ref=develop")["content"]).decode("utf-8")
+                out[int(m.group(1))] = out.get(int(m.group(1)), "") + text + "\n"
+        return out
+    backs = read("docs/backlog", backlog.BACK)
+    return backlog.check(read("docs/requirements", backlog.REQ), backs) if backs else {}
+
+
 def fetch(repo, now):
     since = (now - timedelta(days=DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     rows = gh_list(f"repos/{repo}/issues?state=all&sort=updated&direction=desc&since={since}")
@@ -151,7 +230,8 @@ def fetch(repo, now):
         num = r["number"]
         it = {"number": num, "title": r["title"], "state": r["state"], "pr": "pull_request" in r,
               "created": when(r["created_at"]), "said": list(by_issue.get(num, [])), "base": None, "last_commit": None,
-              "closed_by_human": False}
+              "closed_by_human": False, "labels": [x["name"] for x in r.get("labels", [])],
+              "merged": bool((r.get("pull_request") or {}).get("merged_at"))}
         # 本文も、出した時刻に書いたものとして数える（宛先など）
         it["said"].append((when(r["created_at"]), r.get("body") or ""))
         if it["pr"] and r["state"] == "open":
@@ -177,8 +257,6 @@ def render(names, todo, shared, now, error=None):
         return "\n".join(lines) + "\n"
     lines += ["## 全員", ""]
     lines += [f"- {s}" for s in shared] or ["- 開いている Issue・PR はない"]
-    if now.astimezone(JST).hour >= 18:
-        lines.append("- 日本時間 18 時を過ぎている（定期の仕事がある役は、その日の分を確かめる）")
     lines.append("")
     for n in names:
         lines += [f"## {n}", ""]
@@ -196,7 +274,12 @@ def main():
     names = sorted(f[:-3] for f in os.listdir(a.agents) if f.endswith(".md"))
     now = datetime.now(timezone.utc)
     try:
-        todo, shared = compute(names, fetch(a.repo, now), now)
+        items = fetch(a.repo, now)
+        todo, shared = compute(names, items, now)
+        try:
+            shared += progress(items, fetch_backlog(a.repo))
+        except Exception as e:  # バックログが読めなくても、ほかのまとめは渡す
+            shared.append(f"バックログは計算できなかった：{str(e)[:200]}")
         text = render(names, todo, shared, now)
     except Exception as e:  # 確かめられなくても、起こすのは止めない
         text = render(names, {}, [], now, error=str(e)[:300])
