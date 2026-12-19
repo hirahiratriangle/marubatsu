@@ -33,6 +33,10 @@ jobs:
           python3 .claude/hooks/test_guard.py
           python3 .github/scripts/test_records.py
           python3 .github/scripts/test_todo.py
+          python3 .github/scripts/test_backlog.py
+
+      - name: 要件の変更が、実装とテストまで反映されているか（憲法第6条15）
+        run: python3 .github/scripts/backlog.py
 
       - name: アプリのテスト（test.sh）
         run: |
