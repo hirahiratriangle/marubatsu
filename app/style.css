@@ -98,8 +98,114 @@ button {
   cursor: default;
 }
 
-/* キーボードで操作しているときだけ、マスの外側のすき間に枠を出す */
-button:focus-visible {
+/* コンピューターが最後に打ったマスの目印 */
+.mark .last {
+  fill: #c62828;
+  stroke: none;
+}
+
+/* 印と強さの選択 */
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 8px;
+  padding: 0 16px;
+  font-size: 16px;
+}
+
+.choice .title {
+  flex: 0 0 84px;
+}
+
+.option {
+  position: relative;
+  flex: 1;
+  height: 44px;
+}
+
+/* 押す所は、選択肢の四角いっぱいの input */
+.option input {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 2px solid #111;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.option span {
+  position: absolute;
+  inset: 0;
+  text-align: center;
+  line-height: 44px;
+  pointer-events: none;
+}
+
+.option input:checked {
+  background: #111;
+}
+
+.option input:checked + span {
+  color: #fff;
+}
+
+/* 対局中：変えられない */
+.option input[aria-disabled="true"] {
+  border-color: #ccc;
+  cursor: default;
+}
+
+.option input[aria-disabled="true"] + span {
+  color: #767676;
+}
+
+.option input[aria-disabled="true"]:checked {
+  background: #ddd;
+}
+
+.option input[aria-disabled="true"]:checked + span {
+  color: #555;
+}
+
+#score {
+  display: flex;
+  gap: 16px;
+  margin: 8px 0 0;
+  font-size: 18px;
+  line-height: 24px;
+}
+
+#note {
+  margin: 0;
+  color: #555;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+/* 読み込めなかったとき。main.js が最後まで動いたら隠す */
+#unloaded {
+  max-width: 328px;
+  margin: 16px auto;
+  font-size: 18px;
+}
+
+.loaded #unloaded {
+  display: none;
+}
+
+/* キーボードで操作しているときだけ、外側のすき間に枠を出す */
+button:focus-visible,
+input:focus-visible {
   outline: 3px solid #1558d6;
   outline-offset: 2px;
 }
