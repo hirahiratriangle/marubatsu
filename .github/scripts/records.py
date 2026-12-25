@@ -284,6 +284,8 @@ def end(a):
         "exit": a.exit,
         "rounds": int(getattr(a, "rounds", "")) if str(getattr(a, "rounds", "")).isdigit() else None,
         "last_round_start": getattr(a, "last_round_start", "") or None,
+        # 往復ごとの始まり。途切れた往復（エラーで終わった最後のもの）も入る
+        "round_starts": [x for x in (getattr(a, "round_starts", "") or "").split(",") if x],
         "transcripts": ("残さない（非公開の置き場がない）" if not keep else "非公開の置き場に残した" if reason is None else "残さなかった：" + reason),
         # 伏せた箇所：{ファイル: {種類: 件数}}。伏せる前の文字列は書かない
         "masked": masked if reason is None else {},
@@ -312,6 +314,7 @@ def main():
     p.add_argument("--stderr", default="")
     p.add_argument("--rounds", default="")
     p.add_argument("--last-round-start", default="")
+    p.add_argument("--round-starts", default="", help="往復ごとの始まり（UTC、「,」区切り）")
     p.add_argument("--runs-dir", default="")
     a = p.parse_args()
     if a.phase == "count":
