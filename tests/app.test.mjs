@@ -266,6 +266,7 @@ describe('反復 1', { concurrency: 3 }, () => {
   test('A7 画面のコンピューターが、同じ局面と乱数で同じマスに打つ', async () => {
     const random = [0.3, 0.95, 0]
     const page = await browser.open(server.url, { random })
+    await page.tap('#strength-weak')
     await page.tap('#play')
     let board = Array(9).fill(null)
     for (const value of random) {
@@ -932,7 +933,7 @@ describe('反復 2', { concurrency: 3 }, () => {
     const nodes = (await page.accessibility()).filter((node) => !node.ignored)
     const names = (role) => nodes.filter((node) => node.role?.value === role).map((node) => node.name.value)
     const { board } = await state(page)
-    assert.deepEqual(names('button').slice(0, 9), CELLS.map((i) => `${Math.floor(i / 3) + 1}行${(i % 3) + 1}列 ${{ o: '○', x: '×' }[board[i]] ?? '空き'}`))
+    assert.deepEqual(names('button').filter((name) => name !== 'もう一度遊ぶ').sort(), CELLS.map((i) => `${Math.floor(i / 3) + 1}行${(i % 3) + 1}列 ${{ o: '○', x: '×' }[board[i]] ?? '空き'}`))
     assert.deepEqual(names('radiogroup'), ['あなたの印', '強さ'])
     assert.deepEqual(names('radio'), ['○', '×', 'よわい', 'ふつう', 'つよい'])
     assert.equal(names('status').length, 1)
