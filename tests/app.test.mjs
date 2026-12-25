@@ -357,6 +357,38 @@ describe('反復 1', { concurrency: 3 }, () => {
     })
   }
 
+  // B5：押し始めの分からない操作は、届いた時の番で決める。click にならなかった押し始めを、あとまで残さない
+  for (const [name, screen] of [['指', 'phone'], ['マウス', 'mouse']]) {
+    test(`A9（B5）${name}で押し始めて click にならなかったあと、押し始めのない click は自分の番なら効く`, async () => {
+      const page = await open([DRAW], screen)
+      await press(page, '#play', screen)
+      await play(page, DRAW, 'you', { screen, until: 1 })
+      const target = id(DRAW[2])
+      if (screen === 'phone') await page.touchStart(target)
+      else {
+        await page.mouseMove(target)
+        await page.mouseDown(target)
+      }
+      assert.match((await state(page)).text[0], /^コンピューターの番/)
+      // 指は大きくずらして離し、マウスはボタンの外で離す。どちらも click にならない
+      if (screen === 'phone') await page.touchDragAway('#status')
+      else {
+        await page.mouseMove('#status')
+        await page.mouseUp('#status')
+      }
+      const synthetic = () => page.evaluate((s) => document.querySelector(s).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })), target)
+      await waitText(page, 'あなたの番')
+      if (screen === 'phone') await sleep(600) // 指は、離してから 500 ミリ秒を過ぎた click を、別の操作と見る
+      assert.equal((await state(page)).board[DRAW[2]], null)
+      await synthetic() // 自分の番：置かれる
+      const after = await state(page)
+      assert.equal(after.board[DRAW[2]], YOU)
+      await page.evaluate((s) => document.querySelector(s).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })), id(DRAW[4]))
+      assert.deepEqual(await state(page), after) // コンピューターの番：何も起きない
+      await page.close()
+    })
+  }
+
   for (const [name, until] of [['最初', 0], ['9 手目', 8]]) {
     test(`A10 ${name}のあなたの番は、10 分待っても変わらない`, async () => {
       const page = await open([DRAW])

@@ -198,6 +198,11 @@ async function open({ send: sendAny, listeners }, url, { screen = 'phone', rando
     },
     // 指（phone）
     touchStart, touchEnd,
+    // 押している指を selector の上までずらして離す（click にならない）
+    touchDragAway: async (selector) => {
+      await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [await center(selector)] })
+      await touchEnd()
+    },
     tap: async (selector) => { await touchStart(selector); await touchEnd() },
     // 続けて何か所も押す。応えを待たずに順に送るので、一つずつ tap するより速い（コンピューターの番のあいだに押し終えるため）
     taps: async (selectors) => {

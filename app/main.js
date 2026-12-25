@@ -43,14 +43,29 @@
   // 押し始めは、押されたボタンと結び付けて覚え、次の click で使い切る。押し始めの分からない click
   // （読み上げソフトが直接押すものなど）は通して、届いた時の場面で決める。
   // click の pointerId は押し始めと同じとは限らないので使わない
-  const pointerStarts = new Map() // ボタン → 指・マウスで押し始めた時に、使えなかったか
+  // 指・マウス：使えない時の押し始めだけを覚える。ボタン → { pointer: pointerId, released: 離した時刻 }
+  const deadPresses = new Map()
+  const CLICK_WAIT_MS = 500 // 離してからこれを過ぎた click は、その押し始めのものではない
   const keyStarts = new Map() // ボタン → Enter・スペースで押し始めた時に、使えなかったか
   const unusable = (button) => button.getAttribute('aria-disabled') === 'true'
 
   document.addEventListener('pointerdown', (e) => {
     const button = e.target.closest?.('button')
-    if (button) pointerStarts.set(button, unusable(button))
+    if (!button || e.button !== 0) return // 右ボタンなどは click にならないので、覚えない
+    if (unusable(button)) deadPresses.set(button, { pointer: e.pointerId, released: null })
+    else deadPresses.delete(button)
   }, true)
+  // click が来ないと分かったものは消す：打ち切られた操作と、ボタンの外で離したマウス
+  // （指は、少し外で離しても click が来るので、場所では決めない）
+  function release(e) {
+    for (const [button, press] of deadPresses) {
+      if (press.pointer !== e.pointerId) continue
+      if (e.type === 'pointercancel' || (e.pointerType === 'mouse' && !button.contains(e.target))) deadPresses.delete(button)
+      else press.released = e.timeStamp
+    }
+  }
+  document.addEventListener('pointerup', release, true)
+  document.addEventListener('pointercancel', release, true)
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return
     // Enter を押したままの繰り返しでは、ボタンを押さない（スペースは離した時に一度だけ押される）
@@ -66,10 +81,16 @@
 
   function startedUnusable(button, click) {
     // キーボードや読み上げソフトの click は detail が 0
-    const starts = click.detail === 0 ? keyStarts : pointerStarts
-    const dead = starts.get(button) === true
-    starts.delete(button)
-    return dead
+    if (click.detail === 0) {
+      const dead = keyStarts.get(button) === true
+      keyStarts.delete(button)
+      return dead
+    }
+    const press = deadPresses.get(button)
+    // まだ離していない押し始めは、この click のものではない
+    if (!press || press.released === null) return false
+    deadPresses.delete(button)
+    return click.timeStamp - press.released < CLICK_WAIT_MS
   }
 
   // ---- 場面を変える入り口は、この二つだけ ----
