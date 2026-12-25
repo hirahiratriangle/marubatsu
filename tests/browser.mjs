@@ -199,6 +199,14 @@ async function open({ send: sendAny, listeners }, url, { screen = 'phone', rando
     // 指（phone）
     touchStart, touchEnd,
     tap: async (selector) => { await touchStart(selector); await touchEnd() },
+    // 続けて何か所も押す。応えを待たずに順に送るので、一つずつ tap するより速い（コンピューターの番のあいだに押し終えるため）
+    taps: async (selectors) => {
+      const points = await Promise.all(selectors.map(center))
+      await Promise.all(points.flatMap((point) => [
+        send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] }),
+        send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
+      ]))
+    },
     // マウス（mouse）。mouseUp は、押し始めたのと同じ要素を渡す
     mouseMove: (selector) => mouse('mouseMoved', selector, 'none'),
     mouseDown: (selector) => mouse('mousePressed', selector, 'left'),

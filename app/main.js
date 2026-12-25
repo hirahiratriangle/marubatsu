@@ -61,6 +61,8 @@
     const button = e.target.closest?.('button')
     if (button) keyStarts.set(button, unusable(button))
   }, true)
+  // 押したままフォーカスが移ると、離しても click は来ない。残った記録で、次の click を捨てない
+  document.addEventListener('focusout', (e) => keyStarts.delete(e.target))
 
   function startedUnusable(button, click) {
     // キーボードや読み上げソフトの click は detail が 0
