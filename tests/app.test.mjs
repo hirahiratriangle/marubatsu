@@ -113,6 +113,11 @@ function same(a, b, skip = []) {
   }
   return true
 }
+function crop(image, { x, y, width, height }) {
+  const pixels = []
+  for (let dy = 0; dy < height; dy++) for (let dx = 0; dx < width; dx++) pixels.push(image.at(x + dx, y + dy).join())
+  return pixels.join(' ')
+}
 const gray = ([r, g, b]) => 0.299 * r + 0.587 * g + 0.114 * b
 
 describe('反復 1', { concurrency: 3 }, () => {
@@ -444,7 +449,10 @@ describe('反復 1', { concurrency: 3 }, () => {
     const games = [win(0), win(1)]
     const page = await open(games)
     await page.tap('#play')
-    assert.ok(allSame(await Promise.all(CELLS.map((i) => page.shot(id(i))))))
+    const image = await page.shot()
+    const cells = []
+    for (const i of CELLS) cells.push(crop(image, await page.box(id(i))))
+    assert.ok(cells.every((cell) => cell === cells[0]))
     const focus = () => page.evaluate(() => document.activeElement.id || document.activeElement.tagName)
     const notCell = async () => assert.doesNotMatch(await focus(), /^cell/)
     await notCell()

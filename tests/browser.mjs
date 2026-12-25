@@ -214,7 +214,7 @@ async function open({ send: sendAny, listeners }, url, { screen = 'phone', rando
     // キー：'Tab'・'Enter'・' '。押したままの繰り返しは keyDown(名前, { autoRepeat: true })
     keyDown: (name, more) => key('keyDown', name, more),
     keyUp: (name) => key('keyUp', name),
-    // 画面全体か、一つの要素の画像。読み方は decodePng
+    // 画面全体か、一つの要素の画像。読み方は decodePng。同じ画面で同時に何枚も撮ると、画像がずれる
     shot: async (selector) => {
       const clip = selector && { ...(await box(selector)), scale: 1 }
       const { data } = await send('Page.captureScreenshot', { format: 'png', ...(clip && { clip }) })
