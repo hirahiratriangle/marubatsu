@@ -247,6 +247,10 @@ jobs:
               || { chosen="割り当てを計算できなかったので、前のままで起こす"; echo "::warning::$chosen"; }
             echo "$chosen"
             printf '\n## 割り当て\n\n- %s\n' "$chosen" >> "$AGENTORG_TODO"
+            # Claude Code は、親セッションの最後の発言から 10 分たつと、まだ動いているエージェントを打ち切る（既定）。
+            # ほかの者がすぐ終わると、長くかかる仕事（実装・試し）の 1 体だけが途中で消えるので、往復の時間いっぱいまで待たせる。
+            # 3 分早く切るのは、timeout で落とさずに、記録を残して終わらせるため（2026-12-25：test の試しが 2 回目にやり直しになった）
+            export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=$(( (left - 3) * 60 * 1000 ))
             # 親セッション（場）は起こすだけなので、いちばん軽いモデルと浅い考えで動かす。考えるのは各エージェント（定義の model・effort）
             timeout "${left}m" claude -p "全員を起動して" --model haiku --effort low \
               --permission-mode acceptEdits \
