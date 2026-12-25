@@ -107,7 +107,7 @@ export async function launch() {
 }
 
 // screen：'phone'（D10）か 'mouse'（D12）。random：Math.random が順に返す値（使い切ったら例外）。書かなければ差し替えない
-async function open({ send: sendAny, listeners }, url, { screen = 'phone', random = null } = {}) {
+async function open({ send: sendAny, listeners }, url, { screen = 'phone', random = null, javascript = true } = {}) {
   // 同じ窓に並べると、裏に回った画面でタップが進まないので、窓を分ける
   const { targetId } = await sendAny('Target.createTarget', { url: 'about:blank', newWindow: true })
   const { sessionId } = await sendAny('Target.attachToTarget', { targetId, flatten: true })
@@ -152,6 +152,7 @@ async function open({ send: sendAny, listeners }, url, { screen = 'phone', rando
         return values[n]
       }
     }` })
+  if (!javascript) await send('Emulation.setScriptExecutionDisabled', { value: true }) // A23
   const loaded = event('Page.loadEventFired')
   const { errorText } = await send('Page.navigate', { url })
   if (errorText) throw new Error(`${url} を開けない：${errorText}`)
@@ -177,7 +178,7 @@ async function open({ send: sendAny, listeners }, url, { screen = 'phone', rando
   const touchStart = async (selector) => send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [await center(selector)] })
   const touchEnd = () => send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   const mouse = async (type, selector, button, buttons) => send('Input.dispatchMouseEvent', { type, ...(await center(selector)), button, ...(buttons !== undefined && { buttons }), clickCount: button === 'none' ? 0 : 1 })
-  const KEYS = { Tab: ['Tab', 9], Enter: ['Enter', 13, '\r'], ' ': ['Space', 32, ' '] }
+  const KEYS = { Tab: ['Tab', 9], Enter: ['Enter', 13, '\r'], ' ': ['Space', 32, ' '], ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39] }
   const key = (type, name, more) => {
     const [code, windowsVirtualKeyCode, text] = KEYS[name]
     return send('Input.dispatchKeyEvent', { type, key: name, code, windowsVirtualKeyCode, ...(type === 'keyDown' && text ? { text } : {}), ...more })
@@ -188,6 +189,11 @@ async function open({ send: sendAny, listeners }, url, { screen = 'phone', rando
     text: (selector) => evaluate((s) => document.querySelector(s).innerText, selector),
     violations: () => evaluate(() => __test.violations),
     randomCalls: () => evaluate(() => __test.randomCalls),
+    reload: async () => {
+      const again = event('Page.loadEventFired')
+      await send('Page.reload')
+      await again
+    },
     // 決めた秒数ではなく、画面がそうなるまで待つ
     waitFor: async (fn, ...args) => {
       const end = Date.now() + LIMIT
@@ -217,9 +223,9 @@ async function open({ send: sendAny, listeners }, url, { screen = 'phone', rando
     // ボタンを重ねて押すときは、button（'left'・'right'）と、そのあと押されている buttons（左 1・右 2 の和）も渡す
     mouseDown: (selector, button = 'left', buttons) => mouse('mousePressed', selector, button, buttons),
     mouseUp: (selector, button = 'left', buttons) => mouse('mouseReleased', selector, button, buttons),
-    // キー：'Tab'・'Enter'・' '。押したままの繰り返しは keyDown(名前, { autoRepeat: true })
+    // キー：'Tab'・'Enter'・' '・'ArrowLeft'・'ArrowRight'。Shift は { modifiers: 8 }。押したままの繰り返しは keyDown(名前, { autoRepeat: true })
     keyDown: (name, more) => key('keyDown', name, more),
-    keyUp: (name) => key('keyUp', name),
+    keyUp: (name, more) => key('keyUp', name, more),
     // 画面全体か、一つの要素の画像。読み方は decodePng。同じ画面で同時に何枚も撮ると、画像がずれる
     shot: async (selector) => {
       const clip = selector && { ...(await box(selector)), scale: 1 }
