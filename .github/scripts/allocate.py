@@ -15,7 +15,9 @@ usage/ の 1 行は、1 回の起動の、エージェント・モデル・深�
   goal・goal_title その起動のときに続いていた制作（人間の作りたいものの Issue）の番号と題。制作の外なら null・
   runs 起きた回数（往復ごとに 1 回）・minutes 動いた時間（分）・tools 道具を使った回数・
   writes GitHub への書き込み（gh で Issue・PR を作る、コメントする、レビューする、マージするなどのコマンドの数）・
-  output 書いたトークン・points 使った量（点）
+  output 書いたトークン・points 使った量（点）・
+  active この起動で、部隊が実際に動いていた時間（分）。1 体でも動いていた時間を、重なりを除いて数える。
+  利用上限などのエラーで止まっていた間は入れない。起動ごとの値で、その起動のどの行にも同じ値を書く
 
 受け持ちを分ける。LLM は使わない。
 - 何が大事か（重み）：部隊が相談して docs/backlog/models.md に書く
@@ -90,14 +92,31 @@ def points(model, usage):
 COUNTS = ("runs", "minutes", "tools", "writes", "output", "points")
 
 
-def collect(transcripts):
-    """エージェントの会話の記録から、({(名前, モデル, 深さ): {COUNTS}}, 始まりの時刻)。数だけを数え、中身の文は残さない。"""
+def is_error(d):
+    """利用上限・認証の失敗などで、答えが返らなかった行か"""
+    return bool(d.get("error") or d.get("isApiErrorMessage") or (d.get("message") or {}).get("model") == "<synthetic>")
+
+
+def union_minutes(spans):
+    """[(始まり, 終わり)] を重ねた長さ（分）。同時に動いていた分は 1 回だけ数える"""
+    total, end = 0.0, None
+    for a, b in sorted(spans):
+        if end is None or a > end:
+            total, end = total + (b - a).total_seconds(), b
+        elif b > end:
+            total, end = total + (b - end).total_seconds(), b
+    return total / 60
+
+
+def collect(transcripts, spans=None):
+    """エージェントの会話の記録から、({(名前, モデル, 深さ): {COUNTS}}, 始まりの時刻)。数だけを数え、中身の文は残さない。
+    spans にリストを渡すと、動いていた区間 (始まり, 終わり) を足す。エラーの行で区間を切るので、止まっていた間は入らない"""
     out, first = {}, None
     for root, _, files in os.walk(transcripts):
         for fn in files:
             if not re.fullmatch(r"agent-.*\.jsonl", fn):
                 continue
-            seen, key, times, tools, writes = {}, None, [], set(), set()
+            seen, key, times, tools, writes, live, on = {}, None, [], set(), set(), [], False
             for line in open(os.path.join(root, fn), encoding="utf-8", errors="replace"):
                 try:
                     d = json.loads(line)
@@ -106,9 +125,16 @@ def collect(transcripts):
                 if not isinstance(d, dict):
                     continue
                 t = when(d.get("timestamp"))
-                if t:
-                    times.append(t)
                 m = d.get("message")
+                if t and is_error(d if isinstance(m, dict) else {**d, "message": {}}):
+                    on = False
+                elif t:
+                    times.append(t)
+                    if on:
+                        live[-1][1] = max(live[-1][1], t)
+                    else:
+                        live.append([t, t])
+                    on = True
                 if not isinstance(m, dict) or d.get("type") != "assistant" or not m.get("usage") or not family(m.get("model")):
                     continue
                 # 同じ応答が何行かに分かれるので、最後のものだけを数える
@@ -123,7 +149,9 @@ def collect(transcripts):
                 continue
             r = out.setdefault(key, dict.fromkeys(COUNTS, 0))
             r["runs"] += 1
-            r["minutes"] += (max(times) - min(times)).total_seconds() / 60 if times else 0
+            r["minutes"] += union_minutes(live)
+            if spans is not None:
+                spans += [tuple(x) for x in live]
             r["tools"] += len(tools)
             r["writes"] += len(writes)
             r["output"] += sum(u.get("output_tokens") or 0 for _, u in seen.values())
@@ -141,8 +169,8 @@ def goals_of(repo, names):
         return []
 
 
-def lines_of(rows, run_id, start, goals=()):
-    """usage/ に書く行"""
+def lines_of(rows, run_id, start, goals=(), active=None):
+    """usage/ に書く行。active は、この起動で部隊が動いていた時間（分）"""
     out = []
     g = finished.goal_at(list(goals), start)
     for (agent, model, effort), r in sorted(rows.items()):
@@ -150,6 +178,8 @@ def lines_of(rows, run_id, start, goals=()):
              "goal": g and g["number"], "goal_title": g and g["title"],
              "agent": agent, "model": model, "effort": effort}
         d.update({k: round(r[k], 2 if k == "points" else 1) if k in ("points", "minutes") else r[k] for k in COUNTS})
+        if active is not None:
+            d["active"] = round(active, 2)
         out.append(json.dumps(d, ensure_ascii=False) + "\n")
     return out
 
@@ -161,12 +191,13 @@ def day_file(records, start):
 
 
 def record(records, transcripts, run_id, now, goals=()):
-    rows, first = collect(transcripts)
+    spans = []
+    rows, first = collect(transcripts, spans)
     if not rows:
         return 0
     start = first or now
     with open(day_file(records, start), "a", encoding="utf-8") as f:
-        f.writelines(lines_of(rows, run_id, start, goals))
+        f.writelines(lines_of(rows, run_id, start, goals, union_minutes(spans)))
     return sum(r["points"] for r in rows.values())
 
 
@@ -175,9 +206,10 @@ def rebuild(records, runs, goals=(), since=None):
     since（リポジトリができた時）より前の起動は入れない（作り直す前の、別のリポジトリのもの）"""
     fresh = {}
     for run_id in sorted(os.listdir(runs)):
-        rows, first = collect(os.path.join(runs, run_id))
+        spans = []
+        rows, first = collect(os.path.join(runs, run_id), spans)
         if rows and first and (since is None or first >= since):
-            fresh[run_id] = (first, lines_of(rows, run_id, first, goals))
+            fresh[run_id] = (first, lines_of(rows, run_id, first, goals, union_minutes(spans)))
     d = os.path.join(records, "usage")
     for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
         path = os.path.join(d, f)
@@ -202,7 +234,7 @@ def rebuild(records, runs, goals=(), since=None):
 
 def report(texts, goal=None):
     """活動の表。goal がなければ制作ごとの表も出す。goal を渡すと、その制作だけ（0 は制作の外）"""
-    rows, titles = [], {0: "制作の外"}
+    rows, titles, active = [], {0: "制作の外"}, {}
     for text in texts:
         for line in text.splitlines():
             try:
@@ -213,6 +245,8 @@ def report(texts, goal=None):
                 continue
             if goal is None or g == goal:
                 rows.append(row)
+                # 起動ごとに 1 回だけ数える。active のない前の記録は、いちばん長く動いた体の時間とみなす
+                active[d.get("run_id")] = max(active.get(d.get("run_id"), 0), float(d.get("active") or d.get("minutes") or 0))
                 if g:
                     titles[g] = f"#{g} {d.get('goal_title') or ''}".strip().replace("|", "／")
     if not rows:
@@ -233,6 +267,8 @@ def report(texts, goal=None):
     if goal is None:
         first = table(["制作"], lambda k: (titles[k[0]],), lambda x: x[0][0] == titles[0])
         tables.insert(0, first)
+    m = round(sum(active.values()))
+    tables.insert(0, f"総作業時間：{m // 60}時間{m % 60}分（部隊が実際に動いていた時間。利用上限などで止まっていた間は含まない）")
     return "\n\n".join(tables)
 
 

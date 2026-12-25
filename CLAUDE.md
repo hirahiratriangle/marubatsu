@@ -15,7 +15,7 @@
 ## リポジトリ
 
 - `hirahiratriangle/marubatsu`。公開リポジトリで、ライセンスはMIT
-- hirahiraroom のエージェント部隊（一式 agentorg 1.22.0）が、このリポジトリで動く
+- hirahiraroom のエージェント部隊（一式 agentorg 1.22.1）が、このリポジトリで動く
 - 書き込めるのは、持ち主の hirahiratriangle と共同編集者だけ。エージェントも hirahiratriangle のアカウントで、権限を絞ったトークンを使って動く（憲法第4条8）。人間の hirahiratriangle とは名乗りで見分ける
 - 外部の人もIssueを立てられるが、エージェントは扱わない（憲法第6条2）。内部か外部かは、Issueの `author_association`（OWNER・MEMBER・COLLABORATORが内部）で見分ける
 
