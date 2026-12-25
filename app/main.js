@@ -12,7 +12,6 @@
   let nextFirst = 'you' // 次に始まるゲームの先手
   const you = 'o' // 反復 1 は ○ のまま
   const cpu = you === 'o' ? 'x' : 'o'
-  let turn = 0 // 場面が変わるたびに 1 増える。番をまたいで離した操作を見分ける
 
   const element = (tag, attrs = {}) => {
     const node = document.createElement(tag)
@@ -28,7 +27,7 @@
   const cells = Array.from({ length: 9 }, (_, i) => {
     const cell = element('button', { type: 'button', id: `cell-${Math.floor(i / 3) + 1}-${(i % 3) + 1}`, class: 'cell' })
     cell.addEventListener('click', (e) => {
-      if (!crossed(cell, e)) put('you', i)
+      if (!startedUnusable(cell, e)) put('you', i)
     })
     return cell
   })
@@ -36,19 +35,21 @@
 
   const play = element('button', { type: 'button', id: 'play' })
   play.addEventListener('click', (e) => {
-    if (!crossed(play, e)) start()
+    if (!startedUnusable(play, e)) start()
   })
 
   // ---- 番をまたいで離した操作（B5）----
-  // 押し始めたときの turn を、押し始めたボタンと結び付けて覚え、click の時の turn と違えば捨てる。
-  // 記録は次の click で使い切る。押し始めの分からない click（読み上げソフトが直接押すものなど）は通して、
-  // 届いた時の場面で決める。click の pointerId は押し始めと同じとは限らないので使わない
-  const pointerStarts = new Map() // ボタン → 指・マウスで押し始めた時の turn
-  const keyStarts = new Map() // ボタン → Enter・スペースで押し始めた時の turn
+  // 使えない時（コンピューターの番など）に押し始めた操作は、使えるようになってから離しても捨てる。
+  // 押し始めは、押されたボタンと結び付けて覚え、次の click で使い切る。押し始めの分からない click
+  // （読み上げソフトが直接押すものなど）は通して、届いた時の場面で決める。
+  // click の pointerId は押し始めと同じとは限らないので使わない
+  const pointerStarts = new Map() // ボタン → 指・マウスで押し始めた時に、使えなかったか
+  const keyStarts = new Map() // ボタン → Enter・スペースで押し始めた時に、使えなかったか
+  const unusable = (button) => button.getAttribute('aria-disabled') === 'true'
 
   document.addEventListener('pointerdown', (e) => {
     const button = e.target.closest?.('button')
-    if (button) pointerStarts.set(button, turn)
+    if (button) pointerStarts.set(button, unusable(button))
   }, true)
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return
@@ -58,15 +59,15 @@
       return
     }
     const button = e.target.closest?.('button')
-    if (button) keyStarts.set(button, turn)
+    if (button) keyStarts.set(button, unusable(button))
   }, true)
 
-  function crossed(button, click) {
+  function startedUnusable(button, click) {
     // キーボードや読み上げソフトの click は detail が 0
     const starts = click.detail === 0 ? keyStarts : pointerStarts
-    const at = starts.get(button)
+    const dead = starts.get(button) === true
     starts.delete(button)
-    return at !== undefined && at !== turn
+    return dead
   }
 
   // ---- 場面を変える入り口は、この二つだけ ----
@@ -87,7 +88,6 @@
 
   function enter(next) {
     scene = next
-    turn += 1
     render()
     if (scene === 'computer') setTimeout(think, THINK_MS)
   }
