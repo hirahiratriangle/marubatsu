@@ -230,14 +230,14 @@ jobs:
             left=$(( (deadline - $(date +%s)) / 60 ))
             if [ "$left" -lt 10 ]; then echo "::notice::残りの時間が少ないので、往復を終えます"; break; fi
             [ "$left" -gt 45 ] && left=45
-            # 前の往復の始まり（この起動の最初の往復なら、前の起動の最後の往復）。相談の往復が済んだかを見るのに使う（第6条17）
+            # この起動の中の、前の往復の始まり（最初の往復なら空。前の起動の分は、todo.py が records の wakes/ から、
+            # 上限などで途切れなかったものだけを読む）。相談の往復が済んだか・人間の新しいコメントがあるかを見るのに使う
             prev_round="$round_start"
-            [ -z "$prev_round" ] && prev_round=$(python3 .github/scripts/records.py last-round-start --records "$RECORDS" || true)
             round_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
             # いまの状態とやることを機械で計算して渡す（todo.py。LLM は使わない）。エージェントはまずこれを読み、
             # やることがなければ GitHub を読みに行かずに終わる（トークンの節約。2026-12-18 依頼者）
             export AGENTORG_TODO="$RUNNER_TEMP/todo.md"
-            python3 .github/scripts/todo.py --repo "$REPO" --agents .claude/agents --out "$AGENTORG_TODO" --prev-round-start "$prev_round" > /dev/null \
+            python3 .github/scripts/todo.py --repo "$REPO" --agents .claude/agents --out "$AGENTORG_TODO" --prev-round-start "$prev_round" --records "$RECORDS" > /dev/null \
               || echo "計算できなかった。いつもどおり GitHub を読んで確かめてください。" > "$AGENTORG_TODO"
             # 各エージェントのモデルと考える深さを、部隊の重み（develop の docs/backlog/models.md）と枠から計算し、
             # この作業場所の定義に書く（コミットしない。憲法第6条16）。計算できなければ、定義のままで起こす

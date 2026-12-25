@@ -128,6 +128,63 @@ case("まとめのPRが出ていれば、まとめるは出さない", [x for x 
 case("まとめのPRを事実として出す", sh[0].endswith("まとめのPR #41"), True)
 case("閉じた相談は数えない", todo.compute(N, [dict(ask, state="closed")], NOW, prev_round=T(0))[0]["c"], [])
 
+# 見る者と順番（第6条6・15）
+A = ["chousei", "hantai", "jissou", "kaizen", "kiroku", "riyousha", "seika", "shugo", "test", "youken"]
+who = lambda d, s: [n for n in A if any(x.startswith(s) for x in d[n])]  # noqa: E731
+small = dict(pr(50, "【jissou】テストを直す（#25 A9）", [], T(3)), files=[{"filename": "tests/a.js", "patch": "+x"}], body="")
+case("テストだけのPRは3体", who(todo.compute(A, [small], NOW)[0], "立場を表す"), ["hantai", "test", "youken"])
+case("3体がそろえばマージできる", who(todo.compute(A, [dict(small, said=[(T(4), f"【{n}】賛成") for n in ("hantai", "test", "youken")])], NOW)[0], "マージできる"), ["jissou"])
+case("見る者でない者の反対で止まる", who(todo.compute(A, [dict(small, said=[(T(4), f"【{n}】賛成") for n in ("hantai", "test", "youken")] + [(T(4), "【kiroku】反対")])], NOW)[0], "マージできる"), [])
+app = dict(small, files=[{"filename": "app/a.js", "patch": "+x"}])
+case("動きを変えるPRは9体", len(who(todo.compute(A, [app], NOW)[0], "立場を表す")), 9)
+case("もとのPRを待つあいだは、だれにも出さない", who(todo.compute(A, [dict(app, waits=[33])], NOW)[0], "立場を表す"), [])
+case("反対のあとに説明があれば、続けるかを書く", who(todo.compute(A, [dict(small, said=[(T(4), "【hantai】反対"), (T(5), "【jissou】直さない理由")])], NOW)[0], "反対を取り下げるか"), ["hantai"])
+
+
+# 役目（第6条14 など）：もれると、欄が「なし」で早く終わりすぎる
+def duty(items, rows=None, ok_round=T(9), rounds=()):
+    backs = {25: {"rows": [dict(zip(("key", "iteration", "state"), r)) for r in rows]}} if rows else {}
+    todo.hold(items, backs)
+    return todo.duties(A, items, backs, NOW, ok_round, rounds)
+
+
+goal = issue(25, "成績の表示を足す", [(T(0), "目的")])
+it1 = lambda *said: issue(27, "【youken】反復 1：成績（#25）", list(said))  # noqa: E731
+three = [(T(5), f"【{n}】確かめ：よい") for n in ("test", "riyousha", "seika")]
+todo_r, done_r = [("A1", "1", "済"), ("A9", "1", "未")], [("A1", "1", "済"), ("A9", "1", "済")]
+plan = dict(pr(26, "【youken】計画のPR（#25）", [], T(3)), body="")
+case("計画する", who(duty([goal]), "計画する"), ["youken"])
+case("計画のPRが出ていれば出さない", who(duty([goal, plan]), "計画する"), [])
+case("相談を立てていれば出さない", who(duty([goal, issue(24, "【youken】相談：25 成績", [])]), "計画する"), [])
+case("反復を始める", who(duty([goal], todo_r), "反復を始める"), ["youken"])
+case("作る", who(duty([goal, it1()], todo_r), "作る"), ["jissou"])
+case("実装のPRが出ていれば出さない", who(duty([goal, it1(), dict(small, title="【jissou】足す（#25 A9）")], todo_r), "作る"), [])
+case("確かめる", who(duty([goal, it1(three[0])], done_r), "確かめる"), ["riyousha", "seika"])
+case("ほかの反復の条件が残っていても確かめる", who(duty([goal, it1()], [("A1", "1", "済"), ("A9", "2", "未")]), "確かめる"), ["riyousha", "seika", "test"])
+case("振り返る", who(duty([goal, it1(*three)], done_r), "振り返る"), ["kaizen"])
+case("次へ", who(duty([goal, it1(*three, (T(6), "【kaizen】振り返り：よい"))], done_r), "次へ"), ["youken"])
+case("受け入れのPRを出す", who(duty([goal], done_r), "受け入れのPRを出す"), ["seika"])
+case("開いているPRがあれば、まだ出さない", who(duty([goal, small], done_r), "受け入れのPRを出す"), [])
+acc = dict(pr(38, "【seika】受け入れ（#25）", [(T(4), f"【{n}】賛成") for n in A if n != "seika"], T(3), base="main"), labels=[], body="")
+case("受け入れ待ちを付ける", who(duty([goal, acc], done_r), "「受け入れ待ち」"), ["seika"])
+case("付いていれば出さない", who(duty([goal, dict(acc, labels=["受け入れ待ち"])], done_r), "「受け入れ待ち」"), [])
+fix = dict(issue(39, "ボタンを上に", [(T(8), "直してほしい")]), created=T(8))
+case("訂正が来たら受け入れを止める", who(duty([goal, dict(acc, labels=["受け入れ待ち"]), fix], done_r), "受け入れを止める"), ["seika"])
+said25 = dict(goal, said=goal["said"] + [(T(8), "A9 は比べる形で")])
+case("人間の新しいコメントは全員が読む", len(who(duty([said25], done_r, ok_round=T(7)), "人間の新しいコメント")), 10)
+case("途切れずに終わった往復のあとなら出さない", who(duty([said25], done_r, ok_round=T(9)), "人間の新しいコメント"), [])
+case("途切れた往復しかなければ、まだ出す", len(who(duty([said25], done_r, ok_round=None), "人間の新しいコメント")), 10)
+case("進まないPR", who(duty([goal, small], todo_r, rounds=[(T(4), 2), (T(5), 1)]), "進まないPR"), ["chousei"])
+case("2 往復ならまだ", who(duty([goal, small], todo_r, rounds=[(T(2), 3), (T(5), 2)]), "進まないPR"), [])
+prev = dict(pr(29, "【jissou】テストを直す（#25 A9）", [], T(1), state="closed"), merged=True)
+case("同じ条件の 2 本目", who(duty([goal, prev, small], todo_r), "同じ条件のPR"), ["chousei"])
+case("一度書けば出さない", who(duty([goal, prev, dict(small, said=[(T(4), "【chousei】同じ条件のPRが続いている")])], todo_r), "同じ条件のPR"), [])
+case("PRの上の人間のコメント", who(duty([dict(small, said=[(T(4), "直して")])]), "Issue で渡して"), ["chousei"])
+stop = dict(issue(60, "【shugo】課題", [(T(3), "【shugo】第4条1のおそれ。停止中にした")]), labels=["停止中"])
+case("停止中の相談は、まだ書いていない全員に", len(who(duty([stop]), "停止中の相談")), 9)
+late = todo.duties(A, [it1((T(1), "【youken】本文"))], {}, datetime(2026, 12, 21, tzinfo=timezone.utc))
+case("動いていないことを書く", who(late, "動いていないこと"), ["chousei"])
+
 print(f"{ok + len(ng)}件中 {ok}件が想定どおり")
 for x in ng:
     print("NG", x)

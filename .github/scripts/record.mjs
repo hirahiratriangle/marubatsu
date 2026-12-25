@@ -49,12 +49,14 @@ async function fetchRaw(get, days, now = /* @__PURE__ */ new Date()) {
   const prs = {};
   await Promise.all(
     developPRs.map(async (pr) => {
-      const [cs, rs, commits] = await Promise.all([
+      const [cs, rs, commits, files] = await Promise.all([
         list(get, `/issues/${pr.number}/comments`, 3),
         list(get, `/pulls/${pr.number}/reviews`, 2),
-        list(get, `/pulls/${pr.number}/commits`, 3)
+        list(get, `/pulls/${pr.number}/commits`, 3),
+        // だれが見るか（3体か全員か）に使う
+        list(get, `/pulls/${pr.number}/files`, 1)
       ]);
-      prs[pr.number] = { comments: cs, reviews: rs, commits };
+      prs[pr.number] = { comments: cs, reviews: rs, commits, files };
     })
   );
   return {
