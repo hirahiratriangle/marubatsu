@@ -1,0 +1,82 @@
+# 利用上限で止まった起動を、上限が戻る時刻に起こし直す。
+#
+# 2026-12-21 依頼者：定時の起動（平日の 9〜21 時）をやめる。時刻を手がかりに起こす意味があるのは、
+# 利用上限からの戻りだけなので、起動の終わりという出来事から扱う（GitHub の定時の実行は、大きく遅れたり抜けたりした）。
+# - 「エージェントを起こす」が終わるたびに動き、records ブランチの wakes/ を見る（resume.py）。
+#   いちばん新しい記録が、利用上限で終わった起動でなければ、何もせずに終わる
+# - 上限で終わっていれば、上限が戻る時刻（エラーの文に出る）の少しあとまで、この中で待ち、「エージェントを起こす」を 1 回流す。
+#   待つあいだに別の起動が始まっていたら、起こさない
+# - 1 回の実行は 6 時間までしか動けないので、週の上限のように長く待つときは、5 時間半待ってから、続きをこのワークフローに渡す
+# - 新しい起動が終わるたびに、待っているものは入れ替わる（concurrency）。いちばん新しい記録だけを見る
+# エージェントは起こさない。起こすのは「エージェントを起こす」で、誰を起こすかは選ばない（全員）。
+# このファイルは起こす仕組みの一部で、人間だけが変える（憲法第4条6）。止めるスイッチ AGENTS_ENABLED が切れていれば起こさない。
+name: 上限から戻ったら起こす
+
+on:
+  workflow_run:
+    workflows: [エージェントを起こす]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      until:
+        description: 起こす時刻（UTC、ISO 形式）。続きを渡すときに使う。空なら記録から読む
+        required: false
+
+permissions:
+  contents: read
+  actions: write   # 「エージェントを起こす」と、このワークフローの続きを流す（GITHUB_TOKEN）
+
+concurrency:
+  group: agents-resume
+  cancel-in-progress: true
+
+env:
+  # 上限が戻る時刻から、さらに待つ分。戻った直後は、まだ上限のままのことがある
+  MARGIN_MIN: '3'
+  # 1 回の実行で待つ長さの上限（分）。実行は 6 時間までなので、それより短くする
+  MAX_WAIT_MIN: '330'
+
+jobs:
+  resume:
+    # 取り消された起動（順番待ちの入れ替わり）では見ない
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ENABLED: ${{ vars.AGENTS_ENABLED }}
+      UNTIL: ${{ github.event.inputs.until }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout: .github/scripts
+
+      - name: 上限で止まっていれば、戻る時刻まで待って起こす
+        run: |
+          set -eu
+          if [ "$ENABLED" != "true" ]; then echo "止めるスイッチ（AGENTS_ENABLED）が切れているので、何もしません"; exit 0; fi
+          read_records() {
+            rm -rf "$RUNNER_TEMP/records"
+            git clone -q --depth 1 --branch records "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$RUNNER_TEMP/records" 2>/dev/null || return 1
+            python3 .github/scripts/resume.py when --records "$RUNNER_TEMP/records"
+          }
+          target="$UNTIL"
+          if [ -z "$target" ]; then target=$(read_records || true); fi
+          if [ -z "$target" ]; then echo "いちばん新しい起動は、利用上限で止まっていない。何もしません"; exit 0; fi
+          case "$target" in *[!0-9TZ:-]*) echo "時刻の形が違う：$target"; exit 1 ;; esac
+          wake_at=$(( $(date -u -d "$target" +%s) + MARGIN_MIN * 60 ))
+          wait=$(( wake_at - $(date +%s) ))
+          echo "上限が戻る時刻：${target}（UTC）。あと $(( wait / 60 )) 分"
+          if [ "$wait" -gt $(( MAX_WAIT_MIN * 60 )) ]; then
+            sleep $(( MAX_WAIT_MIN * 60 ))
+            echo "まだ戻る時刻の前なので、続きを渡します"
+            gh workflow run resume.yml -R "$GITHUB_REPOSITORY" -f until="$target"
+            exit 0
+          fi
+          [ "$wait" -gt 0 ] && sleep "$wait"
+          # 待つあいだに別の起動が始まっていれば、起こさない（記録を読み直す。読めなければ起こす）。
+          # 別の起動がまた上限で終わったときは、その終わりで動いた新しい実行が、この実行と入れ替わっている
+          if now=$(read_records) && [ -z "$now" ]; then echo "待つあいだに、上限で止まっていない起動があった。起こしません"; exit 0; fi
+          echo "上限が戻ったので、全員を起こします"
+          gh workflow run agents.yml -R "$GITHUB_REPOSITORY"

@@ -1,0 +1,114 @@
+# すべての活動が終わったら、録画と、制作の様子の動画（MP4）を 1 回だけ作る。
+#
+# すべての活動が終わった＝人間が作りたいものの Issue を閉じ（受け入れ）、10体全員が「作業を終えた」と書き、
+# chousei がそろったことを書き、部隊の PR が 1 本も開いていないとき（finished.py。憲法第6条10）。
+# 起こす仕組みが 1 回終わるたびに確かめる。途中では何も作らない（2026-12-19 依頼者）。
+# - 録画：可視化ツールで再生するデータ。records ブランチの snapshots/ に残す（record.mjs）
+# - 動画：Issue を立てた時から終わりまでを、録画の再生と同じ画面で 1 こまずつ撮り、0.4 秒ずつ見せる MP4 にして、
+#   リリース「制作の記録：#番号」に置く（git の履歴には入れない）
+# 手で動かすときは Issue の番号を渡す。終わったかを確かめずに作り、前の動画があれば置き換える（途中でやめた制作でも残せる）。
+# エージェントは起こさない。このファイルは起こす仕組みの一部で、人間だけが変える（憲法第4条6）。
+name: movie
+
+on:
+  workflow_run:
+    workflows: [エージェントを起こす]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: 作りたいものの Issue の番号
+        required: true
+
+permissions:
+  contents: write
+  issues: read
+  pull-requests: read
+  actions: read
+
+concurrency:
+  group: agents-movie
+  cancel-in-progress: false
+
+jobs:
+  movie:
+    # 取り消された起動（順番待ちの入れ替わり）では確かめない
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout: |
+            .claude/agents
+            .github/scripts
+
+      - name: すべての活動が終わったかを確かめる
+        id: done
+        env:
+          ISSUE: ${{ github.event.inputs.issue }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ISSUE" ]; then
+            case "$ISSUE" in *[!0-9]*) echo "Issue の番号は数字で渡す"; exit 1 ;; esac
+            issues=$ISSUE
+          else
+            issues=$(python3 .github/scripts/finished.py --repo "$GITHUB_REPOSITORY" --agents .claude/agents)
+          fi
+          echo "作るもの：${issues:-なし}"
+          echo "issues=$issues" >> "$GITHUB_OUTPUT"
+
+      - name: 撮る用意（日本語の字体・ffmpeg・puppeteer-core）
+        if: steps.done.outputs.issues != ''
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk ffmpeg >/dev/null
+          SHOT="$RUNNER_TEMP/shot"
+          mkdir -p "$SHOT" && npm install --prefix "$SHOT" --no-save --silent puppeteer-core
+          echo "AGENTORG_SHOT_DIR=$SHOT" >> "$GITHUB_ENV"
+          echo "CHROME=$(command -v google-chrome || command -v chromium)" >> "$GITHUB_ENV"
+
+      - name: 録画を残す（可視化ツールで再生するデータ）
+        if: steps.done.outputs.issues != ''
+        run: |
+          set -euo pipefail
+          records="$RUNNER_TEMP/records"
+          git clone -q --depth 1 --branch records "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$records"
+          node .github/scripts/record.mjs --records "$records"
+          cd "$records"
+          git config user.name "marubatsu 起こす仕組み"
+          git config user.email "records@marubatsu.invalid"
+          git add -A
+          if git diff --cached --quiet; then echo "新しい録画はない"; exit 0; fi
+          git commit -q -m "録画：すべての活動の終わり"
+          # そのあいだに起動の記録が入っていたら、その上に載せる（3 回まで。*.jsonl は union で両方の行を残す）
+          mkdir -p .git/info && echo '*.jsonl merge=union' >> .git/info/attributes
+          for i in 1 2 3; do
+            git push -q origin records && break
+            git pull -q --rebase origin records || { git rebase --abort 2>/dev/null; git pull -q --no-rebase origin records; } || true
+            [ "$i" = 3 ] && { echo "::warning::records ブランチに送れなかった"; exit 1; }
+            sleep $(( i * 5 ))
+          done
+
+      - name: 動画にして、リリースに置く
+        if: steps.done.outputs.issues != ''
+        env:
+          ISSUES: ${{ steps.done.outputs.issues }}
+        run: |
+          set -euo pipefail
+          for n in $ISSUES; do
+            mp4="$RUNNER_TEMP/movie-issue-$n.mp4"
+            node .github/scripts/film-data.mjs --issue "$n" --out "$RUNNER_TEMP/film-data.js"
+            node .github/scripts/movie.mjs --data "$RUNNER_TEMP/film-data.js" --out "$mp4"
+            if gh release view "movie-issue-$n" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release upload "movie-issue-$n" "$mp4" -R "$GITHUB_REPOSITORY" --clobber
+            else
+              title=$(gh issue view "$n" -R "$GITHUB_REPOSITORY" --json title --jq .title)
+              gh release create "movie-issue-$n" "$mp4" -R "$GITHUB_REPOSITORY" \
+                --target main --title "制作の記録：#$n $title" \
+                --notes "作りたいもの #$n を Issue に立てた時からの、部隊の様子です（可視化ツールの録画と同じ画面）。movie.yml が作りました。"
+            fi
+            echo "置いた：https://github.com/$GITHUB_REPOSITORY/releases/tag/movie-issue-$n"
+          done
