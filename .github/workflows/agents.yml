@@ -164,6 +164,8 @@ jobs:
               since=$(python3 .github/scripts/records.py last-round-start --records "$RECORDS")
               if [ -n "$since" ]; then
                 moved=$(python3 .github/scripts/moved.py --repo "$REPO" --since "$since")
+                # 10 分で区切った者の続きが残っていれば、動きがなくても起こす（第6条18）
+                [ "$moved" = "0" ] && moved=$(python3 .github/scripts/todo.py --pending --repo "$REPO" --agents .claude/agents --records "$RECORDS")
                 if [ "$moved" = "0" ]; then
                   echo "::notice::前の起動の最後の往復（${since}）のあとに、Issue・PR・コメントが動いていないので、起こしません"
                   echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
@@ -218,11 +220,15 @@ jobs:
           REPO: ${{ github.repository }}
           # 1 往復で使ってよい量（点）。人間がリポジトリの変数 AGENTS_BUDGET で決める。なければ allocate.py の既定
           AGENTORG_BUDGET: ${{ vars.AGENTS_BUDGET }}
+          # 1 体が続けて働くのは 10 分まで。来たら guard.py が区切らせ、途中の報告を書かせる（第6条18）
+          AGENTORG_PAUSE_MIN: '10'
+          # 1 つのコマンドは 5 分まで。返ってこないコマンドを待っているあいだは、フックが動かず区切れないため
+          BASH_MAX_TIMEOUT_MS: '300000'
         run: |
           set +e
           : > "$RUNNER_TEMP/parent.jsonl"; : > "$RUNNER_TEMP/parent.err"
           deadline=$(( $(date +%s) + 135 * 60 ))
-          code=0; rounds=0; round_start=""
+          code=0; rounds=0; round_start=""; starts=""
           # 往復：全員が動き終えたとき、そのあいだに Issue・PR・コメントが動いていれば、もう一度全員を起こす（第6条5）
           # 親セッション（場）には毎回「全員を起動して」とだけ渡す。誰を起動するかは選ばせない（CLAUDE.md・第11条R2）
           # 安全の網は guard.py（.claude/settings.json のフック）。止めたものは docs/records/guard-log.jsonl に追記される
@@ -232,8 +238,9 @@ jobs:
             [ "$left" -gt 45 ] && left=45
             # この起動の中の、前の往復の始まり（最初の往復なら空。前の起動の分は、todo.py が records の wakes/ から、
             # 上限などで途切れなかったものだけを読む）。相談の往復が済んだか・人間の新しいコメントがあるかを見るのに使う
-            prev_round="$round_start"
+            prev_round="$starts"
             round_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            starts="${starts:+$starts,}$round_start"
             # いまの状態とやることを機械で計算して渡す（todo.py。LLM は使わない）。エージェントはまずこれを読み、
             # やることがなければ GitHub を読みに行かずに終わる（トークンの節約。2026-12-18 依頼者）
             export AGENTORG_TODO="$RUNNER_TEMP/todo.md"
@@ -263,12 +270,15 @@ jobs:
             if [ "$code" -ne 0 ]; then break; fi
             # Issue・PR・コメント・レビューのどれかが動いたか（issues?since= だけでは PR へのコメントを見落とす）
             moved=$(python3 .github/scripts/moved.py --repo "$REPO" --since "$round_start")
+            # 途中の報告を読んで、だれも書かなかったときも、本人の続きのために、もう一度起こす（第6条18）
+            [ "$moved" = "0" ] && moved=$(python3 .github/scripts/todo.py --pending --repo "$REPO" --agents .claude/agents --records "$RECORDS" --prev-round-start "$starts")
             if [ "$moved" = "0" ]; then echo "往復 ${r} では、Issue・PR・コメントが動かなかったので終えます"; break; fi
             [ "$r" -lt "$MAX_ROUNDS" ] && echo "往復 ${r} で Issue・PR・コメントが動いたので、続けて全員を起こします"
           done
           echo "exit=$code" >> "$GITHUB_OUTPUT"
           echo "rounds=$rounds" >> "$GITHUB_OUTPUT"
           echo "round_start=$round_start" >> "$GITHUB_OUTPUT"
+          echo "starts=$starts" >> "$GITHUB_OUTPUT"
           echo "親セッションの終わり：exit=$code（${rounds} 往復）"
           tail -n 20 "$RUNNER_TEMP/parent.err" || true
           exit 0
@@ -300,7 +310,8 @@ jobs:
             --start "${{ steps.limit.outputs.start }}" --exit "${{ steps.run.outputs.exit }}" \
             --parent "$RUNNER_TEMP/parent.jsonl" --transcripts "$HOME/.claude/projects" \
             --guard-diff "$RUNNER_TEMP/guard-diff.jsonl" --stderr "$RUNNER_TEMP/parent.err" \
-            --rounds "${{ steps.run.outputs.rounds }}" --last-round-start "${{ steps.run.outputs.round_start }}"
+            --rounds "${{ steps.run.outputs.rounds }}" --last-round-start "${{ steps.run.outputs.round_start }}" \
+            --round-starts "${{ steps.run.outputs.starts }}"
           # エージェントごと・モデルごとの使った量（数だけ。会話の中身は書かない）
           GH_TOKEN="$AGENTS_GH_TOKEN" python3 .github/scripts/allocate.py record --records "$RECORDS" --transcripts "$HOME/.claude/projects" \
             --run-id "${{ github.run_id }}" --repo "${{ github.repository }}" || echo "::warning::使った量を数えられなかった"

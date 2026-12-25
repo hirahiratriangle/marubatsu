@@ -23,12 +23,15 @@ REC = [{"filename": "docs/records/1.md", "status": "added", "patch": "+x"}]
 
 
 class World:
-    def __init__(self, consult=False, iterations=1, against=(), cut=(), fix=False, tests_first=False):
+    def __init__(self, consult=False, iterations=1, against=(), cut=(), fix=False, tests_first=False, long=0, advise=False):
         self.t = datetime(2026, 12, 18, tzinfo=timezone.utc)
         self.items, self.rows, self.log = [], [], []
         self.consult, self.iterations, self.against = consult, iterations, set(against)
         self.cut, self.fix, self.tests_first = set(cut), fix, tests_first
-        self.asked, self.accepted, self.ok, self.planned = set(), False, None, 0
+        # long：実装が 10 分で終わらず、この回数だけ途中で区切る。advise：途中の報告に、ほかの者が意見を書く
+        self.long, self.advise, self.pieces, self.keys = long, advise, 0, {}
+        self.asked, self.accepted, self.starts, self.planned = set(), False, [], 0
+        self.read, self.reads = False, 0
         self.goal = self.add("作りたいもの", "目的", pr=False)
 
     def now(self):
@@ -103,7 +106,19 @@ class World:
             self.add(f"【youken】反復 {n}：目あて（#1）", pr=False)
         elif kind == "作る":
             key = re.search(r"残り (A\d+)", line).group(1)
+            if self.pieces < self.long:
+                self.pieces += 1
+                self.keys[it["number"]] = line
+                return self.say(it, "【jissou】途中：\nしたこと：骨組み\n次：つなぐ\n困りごと：なし\nあと 1 回")
+            self.pieces = 0
             self.add(f"【jissou】実装（#1 {key}）", files=TEST if self.tests_first else APP)
+        elif kind == "続きをする":
+            assert self.reads == 1, f"続きの前に読む往復が {self.reads} 回あった"
+            self.act(who, self.keys[it["number"]])
+        elif kind == "途中の報告を読む":
+            self.read = True
+            if self.advise and who == "hantai":
+                self.say(it, "【hantai】【宛先：jissou】介入：そこは済んでいる")
         elif kind == "確かめる":
             self.say(it, f"【{who}】確かめ：よい")
         elif kind == "振り返る":
@@ -154,11 +169,15 @@ class World:
             start = self.now()
             backs = {1: {"rows": self.rows}} if self.rows else {}
             todo.hold(self.items, backs)
-            td, _ = todo.compute(A, self.items, start, self.ok)
-            for n, xs in todo.duties(A, self.items, backs, start, self.ok).items():
+            ok = max(self.starts, default=None)
+            td, shared = todo.compute(A, self.items, start, ok)
+            for n, xs in todo.duties(A, self.items, backs, start, ok).items():
                 td[n] = sorted(set(td[n] + xs))
+            todo.apply_pauses(td, shared, self.items, self.starts)
+            self.read = False
             self.log.append({n: x for n, x in td.items() if x})
             busy = False
+            wrote = len(self.items), sum(len(x["said"]) for x in self.items)
             for n in A:
                 if r in self.cut and n > "j":  # 上限で、後ろの者が動けないまま途切れた往復
                     continue
@@ -167,7 +186,12 @@ class World:
                         busy = True
                         self.act(n, line)
             if r not in self.cut:
-                self.ok = start
+                self.starts.append(start)
+            self.reads = self.reads + 1 if self.read and r not in self.cut else 0 if not self.read and r not in self.cut else self.reads
+            # だれも何も書かなかった往復のあとは、続きを待つ報告があるときだけ、次の往復が起きる（agents.yml の --pending）
+            quiet = wrote == (len(self.items), sum(len(x["said"]) for x in self.items))
+            if quiet and self.read and r not in self.cut and not sum(p[4] <= 1 for p in todo.pauses(self.items, self.starts)):
+                return f"{r} 往復目で、途中の報告の続きが起きずに止まった"
             if self.accepted == "end":
                 return r
             if not self.human() and not busy and r not in self.cut:
@@ -179,7 +203,9 @@ CASES = {
     "ふつうの制作": {}, "要件を相談してから": {"consult": True}, "反復が 3 回": {"iterations": 3},
     "実装に反対が出て直す": {"against": ["hantai", "kaizen"]}, "テストだけのPRから始める": {"tests_first": True},
     "上限で 3 回途切れる": {"cut": [2, 5, 9]}, "受け入れの前に訂正が来る": {"fix": True},
-    "全部いっしょ": {"consult": True, "iterations": 2, "against": ["test"], "cut": [3, 7], "fix": True},
+    "長い仕事を 1 回区切る": {"long": 1}, "長い仕事を 4 回区切り、意見も出る": {"long": 4, "advise": True},
+    "区切ったあとに上限で途切れる": {"long": 2, "cut": [6, 7, 8]},
+    "全部いっしょ": {"consult": True, "iterations": 2, "against": ["test"], "cut": [3, 7], "fix": True, "long": 2, "advise": True},
 }
 if __name__ == "__main__":
     ng = 0
