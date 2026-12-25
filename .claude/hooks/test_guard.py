@@ -268,5 +268,45 @@ subprocess.run(["python3", G], input=json.dumps({"agent_type": "jissou", "tool_n
 last = open(os.path.join(P, "docs", "records", "guard-log.jsonl"), encoding="utf-8").read().splitlines()[-1]
 ok = json.loads(last)["agent"] == "親セッション"; fails += not ok; total = len(C) + 1
 print(("OK  " if ok else "NG  ") + "停止記録の名前（--agent で起動）: " + json.loads(last)["agent"])
+# 第6条18：10 分ごとに区切る。時計（$RUNNER_TEMP/agentorg-clock/エージェント）を書き換えて、時間がたったことにする
+import time
+CLOCK = os.path.join(TMP, "agentorg-clock"); os.makedirs(CLOCK, exist_ok=True)
+
+
+def paused(name, data, minutes, told, want, env=True, agent="p1"):
+    """minutes 分前に始めた体の操作。told は、もう一度知らせたあとか"""
+    global fails, total
+    for f in (agent, agent + ".told"):
+        if os.path.exists(os.path.join(CLOCK, f)): os.remove(os.path.join(CLOCK, f))
+    if minutes is not None:
+        with open(os.path.join(CLOCK, agent), "w") as f: f.write(str(time.time() - minutes * 60))
+    if told: open(os.path.join(CLOCK, agent + ".told"), "w").close()
+    e = dict(os.environ, CLAUDE_PROJECT_DIR=P, PATH=BIN + os.pathsep + os.environ["PATH"], RUNNER_TEMP=TMP)
+    e.pop("AGENTORG_PAUSE_MIN", None)
+    if env: e["AGENTORG_PAUSE_MIN"] = "10"
+    r = subprocess.run([sys.executable, G], input=json.dumps(dict(data, agent_id=agent) if data.get("agent_id") else data), capture_output=True, text=True, env=e)
+    good = r.returncode == want; fails += not good; total += 1
+    print(("OK  " if good else "NG  ") + f"{name}: exit={r.returncode} {r.stderr.strip()[:90]}")
+
+
+before = sum(1 for _ in open(os.path.join(P, "docs/records/guard-log.jsonl"), encoding="utf-8"))
+work = bash("python3 try.py")
+save = bash("cd w && git add -A && git commit -q -m '【jissou】途中' && git push -q origin HEAD:agent/jissou/x")
+heredoc = "cat > /tmp/r.md <<'E'\n【jissou】途中：\nしたこと：python3 を流した; rm も\nE\ngh issue comment 1 --body-file /tmp/r.md"
+paused("始めたばかり", work, None, False, 0)
+paused("9 分なら、ふつうに働ける", work, 9, False, 0)
+paused("10 分で 1 回だけ止めて知らせる", work, 10.1, False, 2)
+paused("知らせたあと 3 分は、まとめるために何でもできる", work, 11, True, 0)
+paused("13 分を過ぎたら、ほかの仕事は通さない", work, 13.5, True, 2)
+paused("13 分を過ぎても、作業場所のファイルは書けない", write("app/a.js"), 13.5, True, 2)
+paused("13 分を過ぎても、保存はできる", save, 13.5, True, 0)
+paused("報告の下書きは、作業場所の外に書ける", {**write("x"), "tool_input": {"file_path": "/tmp/r.md", "content": "x"}}, 13.5, True, 0)
+paused("報告の文に別のコマンドの名前があっても、書ける", {**bash(heredoc), "tool_input": {"command": heredoc.split("\ngh ")[0]}}, 13.5, True, 0)
+paused("保存に別の仕事をつなげても、通さない", bash("git add -A && python3 try.py"), 13.5, True, 2)
+paused("区切ったあとも、ほかの決まりは効く", bash("git push origin main"), 13.5, True, 2)
+paused("設定がなければ（手元など）、時間を見ない", work, 60, False, 0, env=False)
+after = sum(1 for _ in open(os.path.join(P, "docs/records/guard-log.jsonl"), encoding="utf-8"))
+good = after - before == 1; fails += not good; total += 1  # main への push の 1 件だけ
+print(("OK  " if good else "NG  ") + f"区切りは、憲法違反の停止として記録しない: {after - before} 件")
 print(f"{total}件中 {total-fails}件が想定どおり")
 sys.exit(1 if fails else 0)

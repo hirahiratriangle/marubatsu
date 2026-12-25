@@ -17,6 +17,9 @@ LLM は使わない。GitHub の Issue・PR・コメント・レビュー・コ�
 - 役目（duties）：憲法で受け持ちが決まっていて、その時が来たもの。計画する・反復を始める・作る・確かめる・振り返る・次へ・
   受け入れのPRを出す・「受け入れ待ち」を付ける／外す（第6条8・11・14）、人間の新しいコメントを読む（全員）、
   止まっているもの・進まないPR・同じ条件の 2 本目のPR・PRの上の人間のコメント（chousei。第6条12・13）、停止中の相談（第8条）
+- 途中の報告（pauses。第6条18）：10 分で区切った者の「【名前】途中：」。次の往復では、ほかの者に「途中の報告を読む」を出し、
+  本人には何も出さない。その次の往復で、本人に「続きをする」を出す。だれも意見を書かなくても続きが始まるよう、
+  続きを待っている報告の数を --pending で出す（agents.yml が、動きがなくても次の往復を起こすのに使う）
 - 応える：開いている Issue・PR の【宛先：名前】のあるコメントで、その場所に名前の者がそのあと書いていないもの（第6条7）
 - 意見を読む：自分が出した Issue・PR に、自分が最後に書いたあと、ほかの者や人間が書いたもの（第6条7）
 - 作業を終えたと書く：人間が立てて閉じた Issue（作りたいもの）に、まだ「【名前】作業を終えた」がない者。
@@ -45,7 +48,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import backlog  # noqa: E402
 import reviewers  # noqa: E402
 
-STANCE = re.compile(r"\s*【([^】]+)】\s*(賛成|反対|意見なし)")
+# 「【名前】反対への応え」のような返事は、立場と数えない（語のあとが、行の終わり・空白・句読点・かっこ・「です」のときだけ）
+STANCE = re.compile(r"\s*【([^】]+)】\s*(賛成|反対|意見なし)(?=$|[\s。．.、,，：:！!（(「]|です|とします|に改め)")
 NAMED = re.compile(r"\s*【([a-z]+)】")
 TO = re.compile(r"【宛先：([a-z]+)】")
 DONE = re.compile(r"\s*【([a-z]+)】\s*作業を終えた")
@@ -59,6 +63,8 @@ PROPOSAL = re.compile(r"\s*【([a-z]+)】\s*案：")
 ITER_NO = re.compile(r"\s*【youken】\s*反復\s*(\d+)")
 ONE_COND = re.compile(r"#(\d+)\s+((?:A\d+[、・\s]*)+)）")
 STOP = re.compile(r"停止中|第8条")
+PAUSE = re.compile(r"\s*【([a-z]+)】\s*途中[：:]")
+NO_REPLY = re.compile(r"返事は(?:要りません|要らない|不要|いりません)")
 WAITING = ("受け入れ待ち", "人間への問い", "停止中")
 STUCK = 3  # 最後のコミットのあと、この数の往復がたってもマージできなければ「進まないPR」（CLAUDE.md）
 DAYS = 14
@@ -179,7 +185,7 @@ def compute(names, items, now, prev_round=None):
                 mine = max(t for t, b in said if author_of(b) == n and STANCE.match(b or ""))
                 if any(t > mine and author_of(b) == who for t, b in said) and not any(t > mine and author_of(b) == n for t, b in said):
                     todo[n].append(f"反対を取り下げるか続けるかを書く：{ref}（出した者が、反対のあとに書いている）")
-            against = sorted(n for n, s in st.items() if s == "反対")
+            against = sorted(n for n, s in st.items() if s == "反対" and n != who)
             if against and who in names:
                 todo[who].append(f"反対に応える：{ref}（反対：{'・'.join(against)}）")
         if it["state"] == "open":
@@ -189,6 +195,8 @@ def compute(names, items, now, prev_round=None):
                           + ("、見るのは3体" if it["pr"] and it["base"] != "main" and len(reviewers_of(names, it)) == reviewers.COUNT else ""))
         # 宛先：書かれたあと、その場所に宛先の者が書いていなければ（開いているものだけ。閉じた場所の相談は終わっている）
         for t, body in (said if it["state"] == "open" else []):
+            if NO_REPLY.search(body or ""):  # 「返事は要りません」と書かれたものには、応えなくてよい
+                continue
             for n in set(TO.findall(body or "")):
                 if n in todo and not any(t2 > t and author_of(b2) == n for t2, b2 in said):
                     todo[n].append(f"応える：{ref}（{t.astimezone(JST):%m/%d %H:%M} の【宛先：{n}】）")
@@ -215,7 +223,7 @@ def compute(names, items, now, prev_round=None):
                     todo["chousei"].append(f"全員の宣言がそろったことを書く：{ref}（{len(names)}体が作業を終えたと書いた）")
         # 開いている人間の Issue への人間のコメント（指示）
         if not it["pr"] and who is None and it["state"] == "open":
-            human = [t for t, b in said if author_of(b) is None]
+            human = [t for t, b in said if author_of(b) is None and t > it["created"]]  # 本文は数えない
             if human:
                 shared.append(f"人間の指示：{ref} に人間のコメントが {len(human)} 件（最後は {max(human).astimezone(JST):%m/%d %H:%M}）")
     for n in todo:
@@ -251,7 +259,7 @@ def reviewers_of(names, it):
 def duties(names, items, backs, now, ok_round=None, rounds=()):
     """憲法で受け持ちが決まっていて、その時が来た役目。{名前: [やること]}
     ok_round：上限などで途切れずに終わった、いちばん新しい往復の始まり（人間の新しいコメントを、まだだれも読めていないかを見る）
-    rounds：最近の起動の [(最後の往復の始まり, 往復の数)]（進まないPRを数える）"""
+    rounds：途切れずに終わった起動の [(起動の始まり, 往復の数)]（進まないPRを数える）"""
     out = {n: [] for n in names}
 
     def give(n, text):
@@ -356,6 +364,45 @@ def duties(names, items, backs, now, ok_round=None, rounds=()):
     return out
 
 
+def pauses(items, starts):
+    """続きを待っている途中の報告。[(名前, Issue・PR, 時刻, 文, そのあとに途切れずに始まった往復の数, 続いた回数)]
+    starts：途切れなかった往復の始まりの並び。報告のあとに、本人が何かを書くか出すかしていれば、続きは始まっている"""
+    out = []
+    for n in sorted({m.group(1) for it in items for _, b in it["said"] for m in [PAUSE.match(b or "")] if m}):
+        mine = sorted(((t, b, it) for it in items for t, b in it["said"] if t and author_of(b) == n), key=lambda x: x[0])
+        t, body, it = mine[-1]
+        if not PAUSE.match(body) or it["state"] != "open":
+            continue
+        if any(author_of(x["title"]) == n and any(y and y > t for y in (x["created"], x.get("last_commit"))) for x in items):
+            continue
+        run = 0
+        for _, b, _ in reversed(mine):
+            if not PAUSE.match(b):
+                break
+            run += 1
+        out.append((n, it, t, body, sum(s > t for s in starts), run))
+    return out
+
+
+def apply_pauses(todo, shared, items, starts):
+    """途中の報告を、欄に出す（第6条18）"""
+    for n, it, t, body, after, run in pauses(items, starts):
+        ref = f"#{it['number']}「{it['title']}」"
+        if after == 0:
+            text = re.sub(r"\s*\n\s*", " ／ ", body.strip())[:700]
+            shared.append(f"途中の報告：{ref} {t.astimezone(JST):%H:%M}　{text}")
+            for x in todo:
+                if x != n:
+                    todo[x] = todo[x] + [f"途中の報告を読む：{ref} の {n}（文は「全員」の欄にある。介入が要るときだけ書く。第6条18）"]
+            todo[n] = []  # 本人は、ほかの者が読む往復を 1 回待つ
+            if run >= 3 and "chousei" in todo and n != "chousei":
+                todo["chousei"] = todo["chousei"] + [f"仕事を分けるかを問う：{ref} の {n}（途中の報告が {run} 回続いている。第6条18）"]
+        elif n in todo:
+            m = sum(1 for t2, b in it["said"] if t2 and t2 > t and author_of(b) != n)
+            todo[n] = [f"続きをする：{ref}（{t.astimezone(JST):%H:%M} の途中の報告の続き。そのあとの書き込み {m} 件を先に読む。第6条18）"] \
+                + [x for x in todo[n] if f"#{it['number']}「" not in x or x.startswith(("応える", "立場", "反対"))]
+
+
 def progress(items, backs):
     """バックログと反復の、いまの事実（全員の欄の行）。backs は backlog.check の結果"""
     lines = []
@@ -405,8 +452,9 @@ def fetch_backlog(repo):
 
 
 def rounds_of(records):
-    """起動の記録（wakes/）から、([(最後の往復の始まり, 往復の数)], エラーなしで終わった起動の最後の往復の始まり)。なければ ([], None)"""
-    rows, ok = [], None
+    """起動の記録（wakes/）から、([(起動の始まり, 往復の数)]（途切れずに終わった起動だけ）, [途切れなかった往復の始まり])。
+    往復ごとの始まりを残していない前の記録は、最後の往復の始まりだけを使う"""
+    rows, starts, began = [], [], {}
     d = os.path.join(records or "", "wakes")
     for f in sorted(os.listdir(d))[-DAYS:] if records and os.path.isdir(d) else []:
         for line in open(os.path.join(d, f), encoding="utf-8"):
@@ -414,13 +462,19 @@ def rounds_of(records):
                 rec = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            t = when(rec.get("last_round_start")) if isinstance(rec, dict) and rec.get("phase") == "end" else None
-            if not t:
+            if not isinstance(rec, dict):
                 continue
-            rows.append((t, int(rec.get("rounds") or 0)))
-            if not rec.get("errors") and str(rec.get("exit", "0")) == "0":
-                ok = max(ok, t) if ok else t
-    return rows, ok
+            if rec.get("phase") == "start":
+                began[rec.get("run_id")] = when(rec.get("time"))
+            if rec.get("phase") != "end":
+                continue
+            mine = [t for t in map(when, rec.get("round_starts") or [rec.get("last_round_start")]) if t]
+            if rec.get("errors") or str(rec.get("exit", "0")) != "0":
+                mine = mine[:-1]  # 途切れたのは最後の往復
+            elif began.get(rec.get("run_id")):
+                rows.append((began[rec["run_id"]], int(rec.get("rounds") or 0)))
+            starts += mine
+    return rows, starts
 
 
 def fetch(repo, now):
@@ -477,23 +531,35 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
     ap.add_argument("--agents", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--prev-round-start", default="", help="この起動の中で、前の往復が始まった時刻（UTC、ISO 形式。最初の往復なら空）")
+    ap.add_argument("--out", default="")
+    ap.add_argument("--prev-round-start", default="", help="この起動の中で、すでに終わった往復の始まり（UTC、ISO 形式、「,」区切り。最初の往復なら空）")
+    ap.add_argument("--pending", action="store_true", help="続きを待っている途中の報告の数だけを出す（0 なら、ない）")
     ap.add_argument("--records", default="", help="records ブランチの作業場所（起動の記録を読む）")
     a = ap.parse_args()
     names = sorted(f[:-3] for f in os.listdir(a.agents) if f.endswith(".md"))
     now = datetime.now(timezone.utc)
+    if a.pending:
+        # 報告のあとの往復がまだ 1 回以下なら、読む往復か続きの往復が要る。確かめられなければ 0（ふつうの判断に任せる）
+        try:
+            starts = rounds_of(a.records)[1] + [t for t in map(when, a.prev_round_start.split(",")) if t]
+            print(sum(p[4] <= 1 for p in pauses(fetch(a.repo, now), starts)))
+        except Exception as e:
+            print(f"::warning::途中の報告を確かめられなかった（{str(e)[:200]}）", file=sys.stderr)
+            print(0)
+        return
     try:
         items = fetch(a.repo, now)
-        rounds, ok = rounds_of(a.records)
-        # 途切れずに終わった、いちばん新しい往復。この起動の中で前の往復があれば、それは途切れていない（途切れたら続けない）
-        ok = max(filter(None, (ok, when(a.prev_round_start))), default=None)
+        rounds, starts = rounds_of(a.records)
+        # この起動の中で終わった往復は、途切れていない（途切れたら続けない）
+        starts += [t for t in map(when, a.prev_round_start.split(",")) if t]
+        ok = max(starts, default=None)
         backs = fetch_backlog(a.repo)
         hold(items, backs)
         todo, shared = compute(names, items, now, ok)
         # 役目は、もれると早く終わりすぎる。計算できなければ、全体を「計算できなかった」にして、いつもどおり読ませる
         for n, xs in duties(names, items, backs, now, ok, rounds).items():
             todo[n] = sorted(set(todo[n] + xs))
+        apply_pauses(todo, shared, items, starts)
         shared += progress(items, backs)
         text = render(names, todo, shared, now)
     except Exception as e:  # 確かめられなくても、起こすのは止めない
