@@ -43,17 +43,26 @@
   // 押し始めは、押されたボタンと結び付けて覚え、次の click で使い切る。押し始めの分からない click
   // （読み上げソフトが直接押すものなど）は通して、届いた時の場面で決める。
   // click の pointerId は押し始めと同じとは限らないので使わない
-  // 指・マウス：使えない時に押し始めたボタンを覚える
-  const deadPresses = new Set()
+  // 指・マウス：押し始めを pointerId ごとに覚え、同じボタンの上で離した時に、そのボタンの印にする。
+  // 指とマウスの押し始めが重なっても、click を出すのは離したもの自身の押し始めで決まる
+  const starts = new Map() // pointerId → { button, dead }
+  const deadPresses = new Set() // 直前に離した押し始めが、使えない時だったボタン
   const keyStarts = new Map() // ボタン → Enter・スペースで押し始めた時に、使えなかったか
   const unusable = (button) => button.getAttribute('aria-disabled') === 'true'
 
   document.addEventListener('pointerdown', (e) => {
     const button = e.target.closest?.('button')
     if (!button || e.button !== 0) return // 右ボタンなどは click にならないので、覚えない
-    if (unusable(button)) deadPresses.add(button)
-    else deadPresses.delete(button)
+    starts.set(e.pointerId, { button, dead: unusable(button) })
   }, true)
+  document.addEventListener('pointerup', (e) => {
+    const start = starts.get(e.pointerId)
+    starts.delete(e.pointerId)
+    if (!start || e.target.closest?.('button') !== start.button) return // click にならない
+    if (start.dead) deadPresses.add(start.button)
+    else deadPresses.delete(start.button)
+  }, true)
+  document.addEventListener('pointercancel', (e) => starts.delete(e.pointerId), true)
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return
     // Enter を押したままの繰り返しでは、ボタンを押さない（スペースは離した時に一度だけ押される）

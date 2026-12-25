@@ -388,6 +388,24 @@ describe('反復 1', { concurrency: 3 }, () => {
     })
   }
 
+  // B5：指とマウスの押し始めが重なっても、click は離したもの自身の押し始めで決める
+  test('A9（B5）マウスを押したまま、指で同じマスを押してずらし、番が変わったあとにマウスを離しても置かれない', async () => {
+    const page = await open([DRAW])
+    await page.tap('#play')
+    await play(page, DRAW, 'you', { until: 1 })
+    const target = id(DRAW[2])
+    await page.mouseDown(target)
+    assert.match((await state(page)).text[0], /^コンピューターの番/)
+    await waitText(page, 'あなたの番')
+    const at = await state(page)
+    await page.touchStart(target)
+    await page.touchDragAway('#status')
+    await page.mouseUp(target)
+    await sleep(1000)
+    assert.deepEqual(await state(page), at)
+    await page.close()
+  })
+
   for (const [name, until] of [['最初', 0], ['9 手目', 8]]) {
     test(`A10 ${name}のあなたの番は、10 分待っても変わらない`, async () => {
       const page = await open([DRAW])
