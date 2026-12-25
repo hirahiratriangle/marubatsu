@@ -50,18 +50,23 @@
   const keyStarts = new Map() // ボタン → Enter・スペースで押し始めた時に、使えなかったか
   const unusable = (button) => button.getAttribute('aria-disabled') === 'true'
 
-  document.addEventListener('pointerdown', (e) => {
+  // ほかのボタンを押したままの主ボタンは、押しても離しても pointermove（button が 0）で届き、
+  // pointerdown と pointerup は出ないので、三つとも同じ所で拾う
+  const mainButton = (e) => {
+    if (e.button !== 0) return // 右ボタンなどは click にならないので、覚えない。ただの移動は -1
     const button = e.target.closest?.('button')
-    if (!button || e.button !== 0) return // 右ボタンなどは click にならないので、覚えない
-    starts.set(e.pointerId, { button, dead: unusable(button) })
-  }, true)
-  document.addEventListener('pointerup', (e) => {
+    if (e.type === 'pointerdown' || (e.type === 'pointermove' && e.buttons & 1)) { // 押し始め
+      if (button) starts.set(e.pointerId, { button, dead: unusable(button) })
+      else starts.delete(e.pointerId)
+      return
+    }
     const start = starts.get(e.pointerId)
     starts.delete(e.pointerId)
-    if (!start || e.target.closest?.('button') !== start.button) return // click にならない
+    if (!start || button !== start.button) return // click にならない
     if (start.dead) deadPresses.add(start.button)
     else deadPresses.delete(start.button)
-  }, true)
+  }
+  for (const type of ['pointerdown', 'pointermove', 'pointerup']) document.addEventListener(type, mainButton, true)
   document.addEventListener('pointercancel', (e) => starts.delete(e.pointerId), true)
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return

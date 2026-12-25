@@ -406,6 +406,35 @@ describe('反復 1', { concurrency: 3 }, () => {
     await page.close()
   })
 
+  // B5：ほかのボタンを押したままの左ボタンは pointerdown・pointerup が出ないが、同じように決める
+  const L = 'left', R = 'right'
+  for (const [name, first, then] of [
+    ['右、左の順に押して、左から離す', [['mouseDown', R, 2], ['mouseDown', L, 3]], [['mouseUp', L, 2], ['mouseUp', R, 0]]],
+    ['左、右の順に押して、左から離す', [['mouseDown', L, 1], ['mouseDown', R, 3]], [['mouseUp', L, 2], ['mouseUp', R, 0]]],
+    ['左を押し、番が変わってから右を押して、左から離す', [['mouseDown', L, 1]], [['mouseDown', R, 3], ['mouseUp', L, 2], ['mouseUp', R, 0]]],
+  ]) {
+    test(`A9（B5）マウスの左右を重ねる（${name}）：コンピューターの番に左を押し始めたら置かれない`, async () => {
+      const page = await open([DRAW], 'mouse')
+      await press(page, '#play', 'mouse')
+      await play(page, DRAW, 'you', { screen: 'mouse', until: 1 })
+      const target = id(DRAW[2])
+      const run = async (steps) => {
+        for (const [method, button, buttons] of steps) await page[method](target, button, buttons)
+      }
+      await page.mouseMove(target)
+      await run(first)
+      assert.match((await state(page)).text[0], /^コンピューターの番/)
+      await waitText(page, 'あなたの番')
+      const at = await state(page)
+      await run(then)
+      await sleep(1000)
+      assert.deepEqual(await state(page), at)
+      await run([...first, ...then]) // 同じ順でも、自分の番に押し始めれば置かれる
+      assert.equal((await state(page)).board[DRAW[2]], YOU)
+      await page.close()
+    })
+  }
+
   for (const [name, until] of [['最初', 0], ['9 手目', 8]]) {
     test(`A10 ${name}のあなたの番は、10 分待っても変わらない`, async () => {
       const page = await open([DRAW])

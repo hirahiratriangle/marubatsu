@@ -176,7 +176,7 @@ async function open({ send: sendAny, listeners }, url, { screen = 'phone', rando
 
   const touchStart = async (selector) => send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [await center(selector)] })
   const touchEnd = () => send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-  const mouse = async (type, selector, button) => send('Input.dispatchMouseEvent', { type, ...(await center(selector)), button, clickCount: button === 'none' ? 0 : 1 })
+  const mouse = async (type, selector, button, buttons) => send('Input.dispatchMouseEvent', { type, ...(await center(selector)), button, ...(buttons !== undefined && { buttons }), clickCount: button === 'none' ? 0 : 1 })
   const KEYS = { Tab: ['Tab', 9], Enter: ['Enter', 13, '\r'], ' ': ['Space', 32, ' '] }
   const key = (type, name, more) => {
     const [code, windowsVirtualKeyCode, text] = KEYS[name]
@@ -214,8 +214,9 @@ async function open({ send: sendAny, listeners }, url, { screen = 'phone', rando
     },
     // マウス（mouse）。mouseUp は、押し始めたのと同じ要素を渡す
     mouseMove: (selector) => mouse('mouseMoved', selector, 'none'),
-    mouseDown: (selector) => mouse('mousePressed', selector, 'left'),
-    mouseUp: (selector) => mouse('mouseReleased', selector, 'left'),
+    // ボタンを重ねて押すときは、button（'left'・'right'）と、そのあと押されている buttons（左 1・右 2 の和）も渡す
+    mouseDown: (selector, button = 'left', buttons) => mouse('mousePressed', selector, button, buttons),
+    mouseUp: (selector, button = 'left', buttons) => mouse('mouseReleased', selector, button, buttons),
     // キー：'Tab'・'Enter'・' '。押したままの繰り返しは keyDown(名前, { autoRepeat: true })
     keyDown: (name, more) => key('keyDown', name, more),
     keyUp: (name) => key('keyUp', name),
