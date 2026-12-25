@@ -12,6 +12,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 # 人間だけが変えられるファイル（リポジトリのルートからの相対パス）
@@ -444,7 +445,8 @@ def pr_base(target, cwd):
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
-STANCE = re.compile(r"\s*【([^】]+)】\s*(賛成|反対|意見なし)")
+# 「【名前】反対への応え」のような返事は、立場と数えない（語のあとが、行の終わり・空白・句読点・かっこ・「です」のときだけ）
+STANCE = re.compile(r"\s*【([^】]+)】\s*(賛成|反対|意見なし)(?=$|[\s。．.、,，：:！!（(「]|です|とします|に改め)")
 
 
 def when(text):
@@ -742,6 +744,56 @@ def git_words(words, cwd):
     return where, ["git"] + words[i:]
 
 
+class Pause(Exception):
+    """10 分たったので、区切って報告する（第6条18）。憲法違反ではないので、停止の記録には残さない"""
+
+
+# 区切ったあとに通す操作：保存（git）と、報告・PR（gh）、その下書きを書くこと
+WRAP_UP = {"git", "gh", "cat", "echo", "printf", "cd", "export", "true", "ls", "pkill", "kill"}
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2(?=\n|$)", re.S)
+GRACE_MIN = 3
+
+
+def check_pause(data, tool, tool_input, cwd):
+    """1 回の起動で続けて働くのは AGENTORG_PAUSE_MIN 分まで（agents.yml が渡す。なければ見ない）。
+    時間が来たら 1 回だけ止めて知らせ、そのあと 3 分は、まとめるためにどの操作も通す。
+    それも過ぎたら、保存と報告のほかの操作を通さない。時計は、そのエージェントの最初の操作から計る。"""
+    import time
+    limit = float(os.environ.get("AGENTORG_PAUSE_MIN") or 0)
+    if limit <= 0:
+        return
+    d = os.path.join(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), "agentorg-clock")
+    os.makedirs(d, exist_ok=True)
+    clock = os.path.join(d, re.sub(r"[^\w-]", "_", str(data["agent_id"])))
+    now = time.time()
+    if not os.path.exists(clock):
+        with open(clock, "w") as f:
+            f.write(str(now))
+        return
+    passed = (now - float(open(clock).read())) / 60
+    if passed < limit:
+        return
+    how = ("途中のものを自分のブランチに commit して push し、いま扱っている Issue かPRに「【自分の名前】途中：」で始めて、"
+           "したこと・次にすること・困っていること・あと何回かかりそうか、の 4 行を書いて、終わる。"
+           "ほかの者が読んで、要るときだけ意見を書く。続きは、次に起動されたときに「やること」に出る")
+    if not os.path.exists(clock + ".told"):
+        open(clock + ".told", "w").close()
+        raise Pause(f"{limit:.0f} 分働いたので、ここで区切る。{GRACE_MIN} 分のうちに、{how}。あと少しで終わるなら、そのまま終えてよい")
+    if passed < limit + GRACE_MIN:
+        return
+    if tool in WRITE_TOOLS:
+        # 報告の下書きは、作業場所の外（$RUNNER_TEMP など）に書ける
+        path = os.path.abspath(tool_input.get("file_path", "") or tool_input.get("notebook_path", ""))
+        if not path.startswith(os.path.abspath(project_dir()) + os.sep):
+            return
+    elif tool == "Bash":
+        cmd = HEREDOC.sub("<<E", tool_input.get("command", "") or "")
+        heads = [w[0] for w in (unwrap(x) for x in segments(cmd)) if w]
+        if all(h in WRAP_UP or re.match(r"\w+=", h) for h in heads):
+            return
+    raise Pause(f"{limit + GRACE_MIN:.0f} 分を過ぎたので、保存（git）と報告（gh）のほかは通さない。{how}")
+
+
 def main():
     raw = sys.stdin.read()
     try:
@@ -771,6 +823,13 @@ def main():
 
         if tool == "Bash":
             check_bash(tool_input.get("command", "") or "", cwd)
+
+        # 第6条18：10 分ごとに区切って報告する
+        if is_agent:
+            check_pause(data, tool, tool_input, cwd)
+    except Pause as pause:
+        print(f"憲法第6条18：{pause}", file=sys.stderr)
+        sys.exit(2)
     except Stop as stop:
         log(data, stop.article, stop.reason)
         print(f"憲法{stop.article}により停止：{stop.reason}", file=sys.stderr)

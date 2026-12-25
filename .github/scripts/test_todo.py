@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """todo.py の計算（compute）の確かめ。GitHub は読まない。  python3 .github/scripts/test_todo.py"""
+import json
 import os
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -182,8 +184,47 @@ case("一度書けば出さない", who(duty([goal, prev, dict(small, said=[(T(4
 case("PRの上の人間のコメント", who(duty([dict(small, said=[(T(4), "直して")])]), "Issue で渡して"), ["chousei"])
 stop = dict(issue(60, "【shugo】課題", [(T(3), "【shugo】第4条1のおそれ。停止中にした")]), labels=["停止中"])
 case("停止中の相談は、まだ書いていない全員に", len(who(duty([stop]), "停止中の相談")), 9)
+# 途中の報告（第6条18）
+rep = it1((T(1), "【youken】本文"), (T(5), "【jissou】途中：\nしたこと：骨組み"))
+
+
+def after(item, starts, extra=()):
+    t = {n: (["作る：#27「x」"] if n == "jissou" else []) for n in A}
+    sh = []
+    todo.apply_pauses(t, sh, [goal, item, *extra], starts)
+    return t, sh
+
+
+t0, sh0 = after(rep, [T(4)])
+case("報告の次の往復：ほかの 9 体が読む", who(t0, "途中の報告を読む"), [n for n in A if n != "jissou"])
+case("報告の次の往復：本人は待つ", t0["jissou"], [])
+case("報告の文は全員の欄に出す", "したこと：骨組み" in sh0[0], True)
+t1, _ = after(rep, [T(4), T(6)])
+case("その次の往復：本人が続きをする", [x[:5] for x in t1["jissou"]], ["続きをする", "作る：#2"][:1])
+case("その次の往復：ほかの者には出さない", who(t1, "途中の報告を読む"), [])
+case("本人が続きを書けば終わる", after(it1((T(5), "【jissou】途中：x"), (T(7), "【jissou】できた")), [T(6)])[0]["jissou"], ["作る：#27「x」"])
+case("本人がPRを出せば終わる", todo.pauses([rep, dict(small, created=T(7), last_commit=T(7), said=[])], [T(6)]), [])
+case("続けて 3 回なら、分けるかを問う", who(after(it1(*[(T(h), "【jissou】途中：x") for h in (3, 4, 5)]), [T(4)])[0], "仕事を分けるか"), ["chousei"])
+case("返事は要りませんと書かれた宛先には、応えなくてよい", todo.compute(A, [it1((T(1), "x"), (T(2), "【seika】【宛先：test】見ました。返事は要りません"))], NOW)[0]["test"], [])
+case("「反対への応え」は立場と数えない", todo.STANCE.match("【youken】反対への応え"), None)
+case("立場の書き方いろいろ", [bool(todo.STANCE.match("【a】" + x)) for x in ("賛成", "賛成。よい", "反対 理由", "意見なし（読んだ）", "反対です")], [True] * 5)
+case("人間の Issue の本文は、コメントに数えない", any("人間のコメント" in x for x in todo.compute(A, [goal], NOW)[1]), False)
+
 late = todo.duties(A, [it1((T(1), "【youken】本文"))], {}, datetime(2026, 12, 21, tzinfo=timezone.utc))
 case("動いていないことを書く", who(late, "動いていないこと"), ["chousei"])
+
+with tempfile.TemporaryDirectory() as d:
+    os.makedirs(os.path.join(d, "wakes"))
+    rec = lambda **k: json.dumps(k)  # noqa: E731
+    with open(os.path.join(d, "wakes", "2026-12-18.jsonl"), "w", encoding="utf-8") as f:
+        f.write("\n".join([rec(phase="start", run_id="1", time="2026-12-18T01:00:00Z"),
+                           rec(phase="end", run_id="1", rounds=2, exit="0", errors=[], round_starts=["2026-12-18T01:00:00Z", "2026-12-18T02:00:00Z"], last_round_start="2026-12-18T02:00:00Z"),
+                           rec(phase="start", run_id="2", time="2026-12-18T03:00:00Z"),
+                           rec(phase="end", run_id="2", rounds=2, exit="1", errors=[{"text": "limit"}], round_starts=["2026-12-18T03:00:00Z", "2026-12-18T04:00:00Z"], last_round_start="2026-12-18T04:00:00Z"),
+                           rec(phase="end", run_id="0", rounds=1, exit="0", errors=[], last_round_start="2026-12-18T05:00:00Z")]))
+    rows, starts = todo.rounds_of(d)
+    case("途切れた起動は往復に数えず、始まりは起動の始まりで見る", rows, [(T(1), 2)])
+    case("途切れた最後の往復だけを除く", starts, [T(1), T(2), T(3), T(5)])
 
 print(f"{ok + len(ng)}件中 {ok}件が想定どおり")
 for x in ng:
