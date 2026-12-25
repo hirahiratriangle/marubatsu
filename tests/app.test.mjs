@@ -378,7 +378,6 @@ describe('反復 1', { concurrency: 3 }, () => {
       }
       const synthetic = () => page.evaluate((s) => document.querySelector(s).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })), target)
       await waitText(page, 'あなたの番')
-      if (screen === 'phone') await sleep(600) // 指は、離してから 500 ミリ秒を過ぎた click を、別の操作と見る
       assert.equal((await state(page)).board[DRAW[2]], null)
       await synthetic() // 自分の番：置かれる
       const after = await state(page)

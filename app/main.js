@@ -43,29 +43,17 @@
   // 押し始めは、押されたボタンと結び付けて覚え、次の click で使い切る。押し始めの分からない click
   // （読み上げソフトが直接押すものなど）は通して、届いた時の場面で決める。
   // click の pointerId は押し始めと同じとは限らないので使わない
-  // 指・マウス：使えない時の押し始めだけを覚える。ボタン → { pointer: pointerId, released: 離した時刻 }
-  const deadPresses = new Map()
-  const CLICK_WAIT_MS = 500 // 離してからこれを過ぎた click は、その押し始めのものではない
+  // 指・マウス：使えない時に押し始めたボタンを覚える
+  const deadPresses = new Set()
   const keyStarts = new Map() // ボタン → Enter・スペースで押し始めた時に、使えなかったか
   const unusable = (button) => button.getAttribute('aria-disabled') === 'true'
 
   document.addEventListener('pointerdown', (e) => {
     const button = e.target.closest?.('button')
     if (!button || e.button !== 0) return // 右ボタンなどは click にならないので、覚えない
-    if (unusable(button)) deadPresses.set(button, { pointer: e.pointerId, released: null })
+    if (unusable(button)) deadPresses.add(button)
     else deadPresses.delete(button)
   }, true)
-  // click が来ないと分かったものは消す：打ち切られた操作と、ボタンの外で離したマウス
-  // （指は、少し外で離しても click が来るので、場所では決めない）
-  function release(e) {
-    for (const [button, press] of deadPresses) {
-      if (press.pointer !== e.pointerId) continue
-      if (e.type === 'pointercancel' || (e.pointerType === 'mouse' && !button.contains(e.target))) deadPresses.delete(button)
-      else press.released = e.timeStamp
-    }
-  }
-  document.addEventListener('pointerup', release, true)
-  document.addEventListener('pointercancel', release, true)
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return
     // Enter を押したままの繰り返しでは、ボタンを押さない（スペースは離した時に一度だけ押される）
@@ -86,11 +74,11 @@
       keyStarts.delete(button)
       return dead
     }
-    const press = deadPresses.get(button)
-    // まだ離していない押し始めは、この click のものではない
-    if (!press || press.released === null) return false
-    deadPresses.delete(button)
-    return click.timeStamp - press.released < CLICK_WAIT_MS
+    // 記録を引くのは、押し始めから来た click だけ。スクリプトが作った click（isTrusted が偽）と、
+    // 指やマウスを使わない click（pointerType が空）は、残った記録があっても、届いた時の場面で決める。
+    // pointerType のないブラウザ（click が MouseEvent）では、押し始めから来たものと見る
+    if (!click.isTrusted || click.pointerType === '') return false
+    return deadPresses.delete(button)
   }
 
   // ---- 場面を変える入り口は、この二つだけ ----
