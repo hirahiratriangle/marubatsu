@@ -33,6 +33,8 @@ jobs:
           python3 .claude/hooks/test_guard.py
           python3 .github/scripts/test_records.py
           python3 .github/scripts/test_todo.py
+          python3 .github/scripts/test_reviewers.py
+          python3 .github/scripts/test_flow.py
           python3 .github/scripts/test_backlog.py
           python3 .github/scripts/test_finished.py
           python3 .github/scripts/test_resume.py

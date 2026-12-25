@@ -12,6 +12,7 @@
 条件やルールが変わると印も変わるので、「済」の行の印と食い違えば、実装とテストが古いままだと分かる。
 要件を変える PR では、変わった条件の行を「未」に戻す。戻し忘れると、この確かめが通らない。
 バックログのない要件（この決まりより前のもの）は、知らせるだけにする。
+受け入れ条件には、一つずつ「確かめ方：」がいる（1.22.0。憲法第6条15）。条件の続きの行に書くので、確かめ方を変えても印が変わる。
 """
 import hashlib
 import os
@@ -25,6 +26,7 @@ ITEM = re.compile(r"[-*]\s+([ABDR]\d+)(?!\d)\s*(.*)")
 REF = re.compile(r"(?<![A-Za-z0-9])([BDR]\d+)(?!\d)")
 STATES = ("未", "済")
 BY_HAND = "確かめ："
+HOW = re.compile(r"確かめ方[：:]\s*\S")
 
 
 def items_of(text):
@@ -126,6 +128,17 @@ def check(reqs, backs, exists=None):
     return out
 
 
+def without_how(reqs, backs):
+    """「確かめ方：」のない受け入れ条件。{番号: [条件]}。バックログのある要件だけを見る"""
+    out = {}
+    for num in backs:
+        texts, order = items_of(reqs.get(num))
+        bad = [k for k in dict.fromkeys(order) if not HOW.search(texts[k])]
+        if bad:
+            out[num] = bad
+    return out
+
+
 def read_dir(d, pattern):
     """{番号: 文}。同じ番号の要件がいくつかあれば、つなげて読む。"""
     out = {}
@@ -148,6 +161,7 @@ def main(argv):
         print(f"#{only} の要件もバックログもない")
         return 1
     ng = 0
+    how = without_how(reqs, backs)
     for num, r in res.items():
         if only is not None and num != only:
             continue
@@ -158,7 +172,9 @@ def main(argv):
             print(f"#{num}：済 {done}/{len(r['rows'])}　食い違い {len(r['problems'])}")
         for p in r["problems"]:
             print(f"  NG {p}")
-        ng += len(r["problems"])
+        for k in how.get(num, []):
+            print(f"  NG {k}：「確かめ方：」がない（条件の次の行に字下げして書く。憲法第6条15）")
+        ng += len(r["problems"]) + len(how.get(num, []))
         if only is not None:
             state = {x["key"]: x["state"] for x in r["rows"]}
             for k, m in r["marks"].items():

@@ -43,6 +43,9 @@ def all9(t, stance="意見なし", skip=(), **override):
         st = override.get(n, "賛成" if n == "seika" else stance)
         out.append(say(t, f"【{n}】{st}。理由"))
     return out
+def few(t, skip=()):
+    """見る3体（test・hantai・youken）だけの立場。test は賛成"""
+    return [say(t, f"【{n}】{'賛成' if n == 'test' else '意見なし'}。理由") for n in ("test", "hantai", "youken") if n not in skip]
 T = "2026-12-16T02:00:00Z"
 PRS = {
     5:  {"title": "【youken】要件", "author": A, "commits": C1, "comments": all9(T), "reviews": []},
@@ -60,6 +63,23 @@ PRS = {
     16: {"title": "【jissou】実装", "author": A, "commits": C1, "comments": all9(T, stance="意見なし", seika="意見なし"), "reviews": []},
     17: {"title": "【jissou】実装", "author": A, "commits": [{"committedDate": "2026-12-16T10:30:00+09:00"}], "comments": all9(T), "reviews": []},
     18: {"title": "【jissou】憲法改正：例", "author": A, "commits": C1, "comments": all9(T), "reviews": []},
+    # 見る者と順番（reviewers.py）。20 番台は、変わるファイルと「もとのPR」を持つ
+    20: {"title": "【jissou】テスト", "author": A, "commits": C1, "comments": few(T), "reviews": []},
+    21: {"title": "【jissou】実装", "author": A, "commits": C1, "comments": few(T), "reviews": []},
+    22: {"title": "【jissou】テスト", "author": A, "commits": C1, "comments": few(T) + [say(T, "【kaizen】反対。理由")], "reviews": []},
+    23: {"title": "【jissou】テスト", "author": A, "commits": C1, "comments": few(T) + [say(T, "【shugo】全員で見る。理由")], "reviews": []},
+    24: {"title": "【jissou】テスト", "author": A, "commits": C1, "comments": few(T, skip=("hantai",)), "reviews": []},
+    25: {"title": "【jissou】実装", "author": A, "commits": C1, "comments": all9(T), "reviews": [], "body": "もとのPR：#90"},
+    26: {"title": "【jissou】実装", "author": A, "commits": C1, "comments": all9(T), "reviews": [], "body": "もとのPR：#91"},
+    27: {"title": "【jissou】要件", "author": A, "commits": C1, "comments": few(T), "reviews": []},
+    28: {"title": "【jissou】要件", "author": A, "commits": C1, "comments": few(T), "reviews": []},
+    29: {"title": "【jissou】実装", "author": A, "commits": C1, "comments": all9(T), "reviews": [], "body": "もとのPR：#92"},
+}
+REQ = "docs/requirements/1-a.md"
+PATCHES = {
+    20: [("tests/a.test.js", "+x"), ("docs/backlog/1.md", "+| A1 | 1 | 1 | 済 |")], 21: [("tests/a.test.js", "+x"), ("app/app.js", "+x")],
+    22: [("tests/a.test.js", "+x")], 23: [("tests/a.test.js", "+x")], 24: [("tests/a.test.js", "+x")],
+    27: [(REQ, "@@ -1 +1 @@\n-- A1（R1）古い\n+- A1（R1）新しい")], 28: [(REQ, "@@ -9 +9 @@\n+## 確かめの記録\n+- 反復 1 の結果")],
 }
 # PRで変わるファイル：#18 だけ憲法を変える
 FILES = {18: "CONSTITUTION.md\nREADME.md"}
@@ -68,11 +88,17 @@ for n, pr in PRS.items():
     path = os.path.join(BIN, f"pr{n}.json")
     with open(path, "w", encoding="utf-8") as f: json.dump(pr, f, ensure_ascii=False)
     cases += f"'pr view {n} --json title,author'*) cat {path};; "
+    if n in PATCHES:
+        fp = os.path.join(BIN, f"files{n}.json")
+        with open(fp, "w", encoding="utf-8") as f:
+            json.dump([{"filename": a, "patch": b, "status": "modified"} for a, b in PATCHES[n]], f, ensure_ascii=False)
+        cases += f"*'/pulls/{n}/files'*) cat {fp};; "
     if n != 5: cases += f"'pr view {n} '*) echo develop;; "
 with open(os.path.join(BIN, "gh"), "w") as f:
+    cases += "*'/pulls/90') echo '{\"merged_at\": null}';; *'/pulls/91') echo '{\"merged_at\": \"2026-12-16T01:00:00Z\"}';; "
     f.write("#!/bin/bash\ncase \"$*\" in " + cases +
             "'pr view 1 '*|'pr view 3 '*) echo main;; 'pr view 5 '*) echo agent/youken/kit;; 'pr view 6 '*) echo records;; "
-            "*issues/1\\ *|*issues/5\\ *|*issues/[89]\\ *|*issues/1[0-8]\\ *) echo MEMBER;; *issues/2\\ *) echo NONE;; *issues/4\\ *) echo COLLABORATOR;; *) exit 1;; esac\n")
+            "*issues/1\\ *|*issues/5\\ *|*issues/[89]\\ *|*issues/1[0-8]\\ *|*issues/2[0-9]\\ *) echo MEMBER;; *issues/2\\ *) echo NONE;; *issues/4\\ *) echo COLLABORATOR;; *) exit 1;; esac\n")
 os.chmod(os.path.join(BIN, "gh"), 0o755)
 env=dict(os.environ,CLAUDE_PROJECT_DIR=P,PATH=BIN+":"+os.environ["PATH"])
 def bash(c,cwd=P): return {"agent_id":"a","agent_type":"jissou","tool_name":"Bash","cwd":cwd,"tool_input":{"command":c}}
@@ -196,6 +222,17 @@ C=[
 ("憲法を変えるPRは、全員の立場がそろっていてもマージしない（第15条）",bash("gh pr merge 18"),2),
 ("コマンドで憲法を書き換える（変わらず止める）",bash("sed -i s/a/b/ CONSTITUTION.md"),2),
 ("全員が意見なし（賛成なし）のPRをマージ",bash("gh pr merge 16 --squash"),2),
+# 1.22.0 見る者と順番（第6条6・15。reviewers.py）
+("テストとバックログだけのPRは、3体の立場でマージ",bash("gh pr merge 20 --squash"),0),
+("動き（app/）を変えるPRは、3体だけではマージしない",bash("gh pr merge 21 --squash"),2),
+("3体で見るPRでも、ほかの者の反対で止まる",bash("gh pr merge 22 --squash"),2),
+("「全員で見る」と書かれたPRは、3体だけではマージしない",bash("gh pr merge 23 --squash"),2),
+("3体のうち1体がまだのPR",bash("gh pr merge 24 --squash"),2),
+("もとのPRがマージされていないPR",bash("gh pr merge 25 --squash"),2),
+("もとのPRがマージ済みのPR",bash("gh pr merge 26 --squash"),0),
+("受け入れ条件の文を変えるPRは、3体だけではマージしない",bash("gh pr merge 27 --squash"),2),
+("受け入れ条件を変えない要件の書き足しは、3体の立場でマージ",bash("gh pr merge 28 --squash"),0),
+("もとのPRを確かめられないPR",bash("gh pr merge 29 --squash"),2),
 ("日本時間で書かれたコミット日時も比べられる",bash("gh pr merge 17 --squash"),0),
 ("main 以外へのPRの承認",bash("gh pr review 5 --approve -b 【jissou】受け入れ条件を満たす"),0),
 ("外部のIssueを閉じる",bash("gh issue close 2"),2),

@@ -465,10 +465,32 @@ def all_agents():
         return []
 
 
-def pr_consent(target, cwd):
-    """PRのタイトル・出した人・コメントとレビュー・コミット。確かめられなければ None。"""
+def load_reviewers():
+    """だれが見るかの判定（.github/scripts/reviewers.py。todo.py と同じもの）。読めなければ None（全員で見る）。"""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".github", "scripts", "reviewers.py")
     try:
-        out = subprocess.run(["gh", "pr", "view", target, "--json", "title,author,comments,reviews,commits"],
+        spec = importlib.util.spec_from_file_location("reviewers", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def gh_api_json(path, cwd):
+    """gh api の答え。確かめられなければ None。"""
+    try:
+        out = subprocess.run(["gh", "api", path], cwd=cwd, capture_output=True, text=True, timeout=20)
+        return json.loads(out.stdout) if out.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def pr_consent(target, cwd):
+    """PRのタイトル・本文・出した人・コメントとレビュー・コミット。確かめられなければ None。"""
+    try:
+        out = subprocess.run(["gh", "pr", "view", target, "--json", "title,author,body,comments,reviews,commits"],
                              cwd=cwd, capture_output=True, text=True, timeout=20)
         return json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
@@ -477,8 +499,9 @@ def pr_consent(target, cwd):
 
 def check_merge_consent(target, cwd):
     """develop などへのマージ（第6条6）：出したエージェントだけがマージする。
-    出した者以外の全員が、最後のコミットのあとに立場（賛成・反対・意見なし）を表し、
-    反対が0、賛成が1以上のときだけ通す。
+    見る者（ふだんは出した者以外の全員。テストだけ・受け入れ条件を変えない文書だけのPRは3体。reviewers.py）が、
+    最後のコミットのあとに立場（賛成・反対・意見なし）を表し、だれの反対もなく、賛成が1以上のときだけ通す。
+    本文の「もとのPR：#番号」がまだマージされていなければ止める（第6条15）。
     数えるのは、PRを出したのと同じアカウントが書いた、「【名前】賛成」などで始まるコメントとレビュー。"""
     pr = pr_consent(target, cwd)
     if not isinstance(pr, dict) or not pr.get("title"):
@@ -507,11 +530,22 @@ def check_merge_consent(target, cwd):
         if not m or who != login or m.group(1) not in others or t <= last_commit:
             continue
         stance[m.group(1)] = m.group(2)
-    missing = [n for n in others if n not in stance]
+    rv = load_reviewers()
+    need = others
+    if rv:
+        for n in rv.bases(pr.get("body")):
+            base = gh_api_json(f"repos/{{owner}}/{{repo}}/pulls/{n}", cwd)
+            if not isinstance(base, dict) or not base.get("merged_at"):
+                raise Stop("第6条15", f"もとのPR #{n} がまだマージされていない（確かめられないときも止める）。先に #{n} を入れる")
+        files = gh_api_json(f"repos/{{owner}}/{{repo}}/pulls/{target}/files?per_page={rv.MAX_FILES}", cwd)
+        # 「全員で見る」は、同じアカウントが書いたものだけを数える
+        mine = [body for t, who, body in said if who == login]
+        need = rv.reviewers(all_agents(), me, files if isinstance(files, list) else None, mine)
+    missing = [n for n in need if n not in stance]
     if missing:
         raise Stop("第6条6", "最後のコミットのあとに、まだ立場を表していないエージェントがいる（" + "・".join(missing)
-                   + "）。全員が検討するのを待つ")
-    against = [n for n in others if stance[n] == "反対"]
+                   + "）。見る者がそろうのを待つ")
+    against = [n for n in others if stance.get(n) == "反対"]
     if against:
         raise Stop("第6条6", "「反対」の立場のエージェントがいる（" + "・".join(against) + "）。反対に応え、相談を続ける")
     if "賛成" not in stance.values():
