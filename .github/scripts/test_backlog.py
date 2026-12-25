@@ -74,6 +74,16 @@ case("バックログのない要件は知らせるだけ", probs(REQ, None)["pr
 case("要件のないバックログは止める", len(backlog.check({}, {3: back(todo("A1"))})[3]["problems"]), 1)
 case("ファイルの場所はいくつでも書ける", backlog.paths_of("`app/a.js`、`app/b.js`"), ["app/a.js", "app/b.js"])
 
+HOW = """## 受け入れ条件
+- A1（R1）空のマスに置ける
+  確かめ方：空のマスと埋まったマスを押して、盤面を比べる
+- A2 成績で手が変わらない
+- A3 選べる
+  確かめ方：
+"""
+case("確かめ方のない条件と、中身のない確かめ方を見つける", backlog.without_how({5: HOW, 6: HOW}, {5: ""}), {5: ["A2", "A3"]})
+case("確かめ方を変えると印が変わる", backlog.mark_of("A1", backlog.items_of(HOW)[0]) != backlog.mark_of("A1", backlog.items_of(HOW.replace("比べる", "見る"))[0]), True)
+
 print(f"{ok + len(ng)}件中 {ok}件が想定どおり")
 for x in ng:
     print("NG", x)
