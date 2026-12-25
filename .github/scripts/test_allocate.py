@@ -123,6 +123,24 @@ with tempfile.TemporaryDirectory() as t:
     al.rebuild(t, os.path.join(t, "runs"))
     case("作り直しても重ならず、会話の記録がない起動は残る", al.usage_of(al.usage_dir(t)),
          {("a", "sonnet", "high"): (1, 1.0), ("a", "opus", "max"): (1, 7.0)})
+# 実際に動いていた時間：重なりは 1 回だけ、上限などのエラーで止まっていた間は入れない
+M = lambda m: al.when(f"2026-12-18T16:{m:02d}:00Z")  # noqa: E731
+case("重なりは 1 回だけ数える", al.union_minutes([(M(0), M(10)), (M(5), M(12)), (M(20), M(21)), (M(6), M(7))]), 13.0)
+case("動いていなければ 0", al.union_minutes([]), 0)
+with tempfile.TemporaryDirectory() as t:
+    line = lambda a, m, **k: json.dumps(dict({"type": "assistant", "attributionAgent": a, "effort": "high", "timestamp": f"2026-12-18T16:{m:02d}:00Z",  # noqa: E731
+                                              "message": {"id": f"{a}{m}", "model": "claude-sonnet-5-5", "usage": {"output_tokens": 1}}}, **k))
+    limit = lambda a, m: line(a, m, error="rate_limit", message={"id": "e", "model": "<synthetic>", "usage": {}})  # noqa: E731
+    for n, rows in {"1": [line("a", 0), line("a", 10)], "2": [line("b", 5), line("b", 12), limit("b", 40), line("b", 50), line("b", 53)]}.items():
+        with open(os.path.join(t, f"agent-{n}.jsonl"), "w", encoding="utf-8") as f:
+            f.write("\n".join(rows))
+    spans = []
+    got, _ = al.collect(t, spans)
+    case("上限で止まっていた間は、体の時間に入れない", got[("b", "sonnet", "high")]["minutes"], 10.0)
+    case("部隊が動いていた時間", al.union_minutes(spans), 15.0)
+    al.record(t, t, "1", al.datetime.now(al.timezone.utc))
+    case("どの行にも同じ時間を書く", [json.loads(x)["active"] for x in al.usage_dir(t)[0].splitlines()], [15.0, 15.0])
+    case("表では起動ごとに 1 回だけ足す", "総作業時間：0時間15分" in al.report(al.usage_dir(t)), True)
 case("壊れた行は飛ばす", al.usage_of(['{"agent": "a"}\nx']), {})
 case("長い入力の Haiku は重い", round(al.points("claude-haiku-5-5", {"input_tokens": 200000}) / al.points("claude-haiku-5-5", {"input_tokens": 50000})), 20)
 
