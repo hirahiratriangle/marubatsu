@@ -116,6 +116,16 @@ def stances(said, names, last_commit):
     return out
 
 
+def stance_from(it):
+    """立場を数え始める時刻：最後のコミット。中身が前と完全に同じコミット（取り込んだだけ）なら、その前にさかのぼる（第6条6）"""
+    return it.get("stance_from") or it.get("last_commit")
+
+
+def red(it):
+    """必須のチェック「test」が落ちているか"""
+    return it["pr"] and it["state"] == "open" and it.get("test") == "落ちた"
+
+
 def still(it, said, now):
     """最後の書き込みから 1 日以上たっていれば、その日数。"""
     last = max([t for t, _ in said] + [t for t in (it.get("created"), it.get("last_commit")) if t], default=None)
@@ -172,8 +182,11 @@ def compute(names, items, now, prev_round=None):
         ref = f"#{num}「{title}」"
         if it["pr"] and it["state"] == "open":
             others = reviewers_of(names, it)
-            waits = it.get("waits") or it.get("hold")
-            st = stances(said, names, it.get("last_commit"))
+            # 先に入るべきPRを待つもの・直しを待つもの・test が落ちているものは、まだ立場を求めない
+            waits = it.get("waits") or it.get("hold") or red(it)
+            st = stances(said, names, stance_from(it))
+            if red(it) and who in names:
+                todo[who].append(f"test が落ちている：{ref}（先に直す。直したコミットを push すると、test は流れ直す）")
             for n in others:
                 if n not in st and not waits:
                     todo[n].append(f"立場を表す：{ref}（{it['base']} へのPR。最後のコミットのあとに、まだ表していない）")
@@ -192,6 +205,7 @@ def compute(names, items, now, prev_round=None):
             shared.append(f"開いている{'PR' if it['pr'] else ' Issue'}：{ref}" + ("（人間）" if who is None else f"（{who}）")
                           + "".join(f"［{x}］" for x in it.get("labels", [])) + still(it, said, now)
                           + (f"、もとのPR {'・'.join(f'#{n}' for n in it['waits'])} を待っている" if it.get("waits") else "")
+                          + ("、test が落ちている" if red(it) else "")
                           + ("、見るのは3体" if it["pr"] and it["base"] != "main" and len(reviewers_of(names, it)) == reviewers.COUNT else ""))
         # 宛先：書かれたあと、その場所に宛先の者が書いていなければ（開いているものだけ。閉じた場所の相談は終わっている）
         for t, body in (said if it["state"] == "open" else []):
@@ -323,8 +337,8 @@ def duties(names, items, backs, now, ok_round=None, rounds=()):
     for it in accept:
         if it.get("hold"):
             continue
-        st = stances(it["said"], names, it.get("last_commit"))
-        if "受け入れ待ち" not in it.get("labels", []) and all(n in st for n in names if n != "seika") \
+        st = stances(it["said"], names, stance_from(it))
+        if not red(it) and "受け入れ待ち" not in it.get("labels", []) and all(n in st for n in names if n != "seika") \
                 and "反対" not in st.values() and "賛成" in st.values():
             give("seika", f"「受け入れ待ち」を付ける：{ref(it)}（全員が立場を表し、反対0・賛成1以上。第6条8）")
 
@@ -348,12 +362,13 @@ def duties(names, items, backs, now, ok_round=None, rounds=()):
             give("chousei", f"Issue で渡してほしいと書く：{ref(it)}（PRの上に人間のコメントがある。第6条12）")
         if it["base"] == "main":
             continue
-        last = it.get("last_commit")
+        # 往復は、最後のコミットと、最後の「もとのPR」がマージされた時刻の、遅いほうのあとだけを数える（待っていた間は数えない）
+        last = max((t for t in (it.get("last_commit"), it.get("base_merged")) if t), default=None)
         n = sum(k for t, k in rounds if last and t > last)
-        st = stances(said, names, last)
+        st = stances(said, names, stance_from(it))
         ready = all(x in st for x in reviewers_of(names, it)) and "反対" not in st.values() and "賛成" in st.values()
         if n >= STUCK and not ready and not it.get("waits") and not any(re.search(rf"進まないPR：\s*#{it['number']}(?!\d)", x) for x in titles):
-            give("chousei", f"進まないPRをIssueに書き出す：{ref(it)}（最後のコミットのあと {n} 往復）")
+            give("chousei", f"進まないPRをIssueに書き出す：{ref(it)}（最後のコミットか、もとのPRのマージのあと {n} 往復）")
         m = ONE_COND.search(it["title"])
         for key in re.findall(r"A\d+", m.group(2)) if m and by(it) == "jissou" else []:
             same = [x["number"] for x in items if x["pr"] and x["number"] < it["number"] and by(x) == "jissou" and x.get("merged")
@@ -477,6 +492,36 @@ def rounds_of(records):
     return rows, starts
 
 
+def settled(repo, it, commits):
+    """stance_from の時刻。最後のコミットより前の立場があるときだけ調べる。確かめられなければ、最後のコミットのまま"""
+    last = it["last_commit"]
+    if not commits or any(d is None for d, _ in commits) \
+            or not any(t and t <= last and STANCE.match(b or "") for t, b in it["said"]):
+        return last
+    try:
+        return reviewers.same_since(commits, reviewers.same_by(it["base"], lambda p: gh(f"repos/{repo}/{p}")))
+    except Exception as e:
+        print(f"::warning::#{it['number']} の中身を比べられなかった（{str(e)[:200]}）", file=sys.stderr)
+        return last
+
+
+def test_of(repo, sha):
+    """必須のチェック「test」の、いちばん新しい結果：落ちた・通った・まだ（流れている・分からない）"""
+    try:
+        runs = gh(f"repos/{repo}/commits/{sha}/check-runs?check_name=test&per_page=100").get("check_runs") or []
+    except Exception as e:
+        print(f"::warning::test の結果を読めなかった（{str(e)[:200]}）", file=sys.stderr)
+        return "まだ"
+    return judge(runs)
+
+
+def judge(runs):
+    last = max(runs, key=lambda r: r.get("id") or 0, default={})
+    if last.get("status") != "completed":
+        return "まだ"
+    return "落ちた" if last.get("conclusion") in ("failure", "timed_out", "cancelled", "startup_failure") else "通った"
+
+
 def fetch(repo, now):
     since = (now - timedelta(days=DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     rows = gh_list(f"repos/{repo}/issues?state=all&sort=updated&direction=desc&since={since}")
@@ -498,12 +543,15 @@ def fetch(repo, now):
             pr = gh(f"repos/{repo}/pulls/{num}")
             it["base"] = pr["base"]["ref"]
             it["files"] = reviewers.files_of(repo, num) if it["base"] != "main" else None
-            it["waits"] = reviewers.waiting(repo, it["body"])
+            it["waits"], merged = reviewers.base_states(repo, it["body"])
+            it["base_merged"] = when(merged)
             for rv in gh_list(f"repos/{repo}/pulls/{num}/reviews", 2):
                 it["said"].append((when(rv.get("submitted_at")), rv.get("body") or ""))
             commits = gh_list(f"repos/{repo}/pulls/{num}/commits", 3)
             dates = [when(c["commit"]["committer"]["date"]) for c in commits]
             it["last_commit"] = max(d for d in dates if d) if any(dates) else None
+            it["stance_from"] = settled(repo, it, [(d, c["sha"]) for d, c in zip(dates, commits)])
+            it["test"] = test_of(repo, pr["head"]["sha"])
         if not it["pr"] and r["state"] == "closed" and author_of(r["title"]) is None:
             # 人間が閉じた（受け入れた）作りたいもの：閉じた人が持ち主か（エージェントも同じアカウントなので、
             # main へのPRのマージで閉じたもの＝state_reason が completed のものを受け入れとみなす）

@@ -294,7 +294,6 @@ jobs:
           RECORDS_REPO: ${{ vars.RECORDS_REPO }}
           RECORDS_TOKEN: ${{ secrets.RECORDS_TOKEN }}
         run: |
-          git diff --no-color -U0 -- docs/records/guard-log.jsonl | sed -n 's/^+{/{/p' > "$RUNNER_TEMP/guard-diff.jsonl" || true
           PRIVATE=""
           if [ -n "$RECORDS_REPO" ] && [ -n "$RECORDS_TOKEN" ]; then
             PRIVATE="$RUNNER_TEMP/private-records"
@@ -309,7 +308,7 @@ jobs:
             --run-id "${{ github.run_id }}" --event "${{ github.event_name }}" \
             --start "${{ steps.limit.outputs.start }}" --exit "${{ steps.run.outputs.exit }}" \
             --parent "$RUNNER_TEMP/parent.jsonl" --transcripts "$HOME/.claude/projects" \
-            --guard-diff "$RUNNER_TEMP/guard-diff.jsonl" --stderr "$RUNNER_TEMP/parent.err" \
+            --guard-log docs/records/guard-log.jsonl --stderr "$RUNNER_TEMP/parent.err" \
             --rounds "${{ steps.run.outputs.rounds }}" --last-round-start "${{ steps.run.outputs.round_start }}" \
             --round-starts "${{ steps.run.outputs.starts }}"
           # エージェントごと・モデルごとの使った量（数だけ。会話の中身は書かない）

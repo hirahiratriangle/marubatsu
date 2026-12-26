@@ -8,7 +8,7 @@
   python3 records.py last-round-start --records DIR
       前の起動の最後の往復が始まった時刻（UTC）を出す。なければ何も出さない
   python3 records.py end --records DIR --run-id ID --event NAME --start EPOCH --exit CODE
-                        --parent FILE --transcripts DIR --guard-diff FILE
+                        --parent FILE --transcripts DIR --guard-log FILE
                         [--rounds N --last-round-start TIME] [--runs-dir DIR]
       止めた操作を guard/ID.jsonl に、起動の終わり（往復・分・エラー）を wakes/ に書く。
       親セッションと各エージェントの実行記録（会話の記録）は、公開の records ブランチには残さない
@@ -30,6 +30,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -216,6 +217,35 @@ def collect_errors(parent, stderr, secrets, guard):
     return [{"kind": k, "status": st, "text": t, "count": n} for (k, st, t), n in found.items()]
 
 
+def new_stops(path, secrets, guard):
+    """この起動で guard.py が書き足した行。ファイルを直接読む（git diff は、Git に登録されていないファイルを出さない。
+    1.23.0 までは、そのため止めた数がいつも 0 だった）。Git に登録されていれば、もとからあった行を除く。
+    records ブランチは公開なので、トークンらしき文字列と個人情報は伏せる"""
+    if not path or not os.path.exists(path):
+        return []
+    d, name = os.path.split(os.path.abspath(path))
+    old = subprocess.run(["git", "show", "HEAD:./" + name], cwd=d, capture_output=True, text=True)
+    before = len(old.stdout.splitlines()) if old.returncode == 0 else 0
+    out = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        lines = f.read().splitlines()[before:]
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(r, dict):
+            continue
+        for k, v in r.items():
+            if isinstance(v, str) and (any(s in v for s in secrets) or SECRET_SHAPES.search(v)):
+                r[k] = "（トークンらしき文字列を含むので、中身は残さない）"
+        r = mask_value(r, guard, {})
+        if leftover([r], guard):
+            r["reason"] = "（伏せきれないので、中身は残さない）"
+        out.append(json.dumps(r, ensure_ascii=False))
+    return out
+
+
 def end(a):
     guard = load_guard()
     secrets = [os.environ[k] for k in SECRET_ENVS if len(os.environ.get(k, "")) >= 8]
@@ -262,12 +292,7 @@ def end(a):
                     f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
     # 止めた操作（guard.py が docs/records/guard-log.jsonl に追記した行）
-    stops = []
-    if a.guard_diff and os.path.exists(a.guard_diff):
-        for line in open(a.guard_diff, encoding="utf-8"):
-            line = line.strip()
-            if line.startswith("{"):
-                stops.append(line)
+    stops = new_stops(getattr(a, "guard_log", ""), secrets, guard)
     if stops:
         gdir = os.path.join(a.records, "guard")
         os.makedirs(gdir, exist_ok=True)
@@ -310,7 +335,7 @@ def main():
     p.add_argument("--exit", default="")
     p.add_argument("--parent", default="")
     p.add_argument("--transcripts", default="")
-    p.add_argument("--guard-diff", default="")
+    p.add_argument("--guard-log", default="")
     p.add_argument("--stderr", default="")
     p.add_argument("--rounds", default="")
     p.add_argument("--last-round-start", default="")

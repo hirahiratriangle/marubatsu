@@ -79,9 +79,52 @@ def files_of(repo, number):
     return gh(f"repos/{repo}/pulls/{number}/files?per_page={MAX_FILES}")
 
 
+def base_states(repo, body):
+    """もとのPRの (まだマージされていないものの番号, 最後にマージされた時刻の文字列)。時刻は、なければ None"""
+    got = {n: gh(f"repos/{repo}/pulls/{n}").get("merged_at") for n in bases(body)}
+    return [n for n, t in got.items() if not t], max((t for t in got.values() if t), default=None)
+
+
 def waiting(repo, body):
     """もとのPRのうち、まだマージされていないものの番号"""
-    return [n for n in bases(body) if not gh(f"repos/{repo}/pulls/{n}").get("merged_at")]
+    return base_states(repo, body)[0]
+
+
+def same_since(commits, same):
+    """立場を数え始める時刻。最後のコミットから古いほうへ、PRが変えるファイルの中身が完全に同じあいだ、さかのぼる（第6条6）。
+    develop を取り込んだだけのコミットで、立場の書き直しをさせないため。
+    commits：[(時刻, sha)]、same(前の sha, 最後の sha)：中身が同じか（分からなければ False）。
+    比べられないときは、最後のコミットの時刻を返す（書き直しを求める側に倒す）"""
+    order = sorted(commits, key=lambda c: c[0])
+    since, head = order[-1]
+    if commits[-1][1] != head:  # 並びと日時が食い違うもの（日時の古いコミットなど）は、さかのぼらない
+        return since
+    for t, sha in reversed(order[:-1]):
+        if not same(sha, head):
+            break
+        since = t
+    return since
+
+
+def same_by(base, get):
+    """same_since に渡す same。base（マージ先）から分かれたあとに、前か最後のどちらかで変わっていたファイルのすべてが、
+    同じ中身（blob）・同じ種類（実行できるかなど）なら True。両方で見るのは、もとのPRの上に積んだPRでは、もとのPRがマージされると
+    変わるファイルの一覧が減るため（まるばつゲームの #21）"""
+    trees, changed = {}, {}
+
+    def read(sha):
+        if sha not in trees:
+            files = (get(f"compare/{base}...{sha}") or {}).get("files")
+            tree = get(f"git/trees/{sha}?recursive=1") or {}
+            ok = files is not None and len(files) < 300 and tree.get("tree") and not tree.get("truncated")  # 300 件までしか返らない
+            changed[sha] = {n for f in files for n in (f.get("filename"), f.get("previous_filename")) if n} if ok else None
+            trees[sha] = {x["path"]: (x.get("mode"), x.get("sha")) for x in tree["tree"]} if ok else None
+        return trees[sha], changed[sha]
+
+    def same(old, head):
+        (a, fa), (b, fb) = read(old), read(head)
+        return bool(a and b) and all(a.get(f) == b.get(f) for f in fa | fb)
+    return same
 
 
 def main():
