@@ -690,22 +690,26 @@ describe('反復 2', { concurrency: 3 }, () => {
     const shades = async () => [darkest(await page.shot('#mark-x')), darkest(await page.shot('#strength-strong')), darkest(await page.shot('#strength-normal'))]
     assert.ok((await shades()).every((v) => v < 40))
     await page.tap('#play')
-    const tryAll = async () => {
-      for (const option of ['#mark-x', '#strength-weak', '#strength-strong']) await page.tap(option)
+    // 番ごとに：指で押し、押してフォーカスが移った選択肢でスペース、二つの組のそれぞれへ Tab で移って矢印キーとスペース。
+    // 値が変わらず、画像で押せないことが分かる
+    const tryAll = async (turn) => {
+      for (const option of ['#mark-x', '#strength-weak', '#strength-strong']) {
+        await page.tap(option)
+        await sleep(250) // すぐに押すと、間違った作りでも click が出ない
+        await keyPress(page, ' ')
+      }
       for (const option of ['#mark-o', '#strength-normal']) {
-        await focusTo(page, option).catch(() => {}) // 押してフォーカスが移った選択肢からは、Tab で同じ組の中へ戻れない
+        await focusTo(page, option)
         for (const name of ['ArrowRight', 'ArrowLeft', ' ']) await keyPress(page, name)
       }
       assert.deepEqual(await selected(page), ['o', 'normal'])
+      assert.ok((await shades()).every((v) => v > 70))
+      assert.ok((await state(page)).text[0].startsWith(turn))
     }
-    await tryAll()
-    assert.match((await state(page)).text[0], /^あなたの番/)
-    assert.ok((await shades()).every((v) => v > 70))
+    await tryAll('あなたの番')
+    await page.evaluate(() => { window.setTimeout = () => 0 }) // コンピューターに打たせず、番のまま操作して画像を撮る
     await page.tap(id(4))
-    for (const option of ['#mark-x', '#strength-weak', '#strength-strong']) await page.tap(option)
-    for (const name of ['ArrowRight', 'ArrowLeft', ' ']) await keyPress(page, name)
-    assert.deepEqual(await selected(page), ['o', 'normal'])
-    assert.match((await state(page)).text[0], /^コンピューターの番/)
+    await tryAll('コンピューターの番')
   })
 
   for (const [name, target, down, up] of [
