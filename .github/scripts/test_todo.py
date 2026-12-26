@@ -226,6 +226,27 @@ with tempfile.TemporaryDirectory() as d:
     case("途切れた起動は往復に数えず、始まりは起動の始まりで見る", rows, [(T(1), 2)])
     case("途切れた最後の往復だけを除く", starts, [T(1), T(2), T(3), T(5)])
 
+# 1.24.0：もとのPRを待っていた往復・test が落ちたPR・中身が同じコミット
+stuck = lambda it, rounds: who(todo.duties(A, [it], {}, NOW, T(9), rounds), "進まないPR")  # noqa: E731
+waited = dict(pr(18, "【test】道具", [], T(1)), files=None, waits=[], body="もとのPR：#16")
+case("待たないPRは、3 往復で進まない", stuck(waited, [(T(2), 2), (T(4), 2)]), ["chousei"])
+case("もとのPRのマージより前の往復は数えない", stuck(dict(waited, base_merged=T(3)), [(T(2), 2), (T(4), 2)]), [])
+case("マージのあとに 3 往復したら、進まない", stuck(dict(waited, base_merged=T(3)), [(T(2), 2), (T(4), 3)]), ["chousei"])
+case("マージのあとにコミットしたら、コミットから数える", stuck(dict(waited, base_merged=T(3), last_commit=T(5)), [(T(4), 3)]), [])
+R = dict(pr(21, "【a】作る", [(T(4), "【b】賛成"), (T(5), "【c】賛成")], T(3)), test="落ちた")
+td, sh = todo.compute(N, [R], NOW)
+case("test が落ちたら、出した者が直す（マージできるは出さない）", [x[:5] for x in td["a"]], ["test "])
+case("test が落ちたことを、全員の欄にも出す", any("test が落ちている" in x for x in sh), True)
+case("test が落ちているあいだ、立場を求めない", todo.compute(N, [dict(R, said=[])], NOW)[0]["b"], [])
+case("test が通れば、立場を求める", [x[:5] for x in todo.compute(N, [dict(R, said=[], test="通った")], NOW)[0]["b"]], ["立場を表す"])
+case("test が落ちていても、反対には応える", any(x.startswith("反対に応える") for x in todo.compute(N, [dict(R, said=[(T(4), "【b】反対")])], NOW)[0]["a"]), True)
+case("test の結果：流し直して通った", todo.judge([{"id": 2, "status": "completed", "conclusion": "success"}, {"id": 1, "status": "completed", "conclusion": "failure"}]), "通った")
+case("test の結果：流し直している途中", todo.judge([{"id": 1, "status": "completed", "conclusion": "failure"}, {"id": 2, "status": "in_progress"}]), "まだ")
+case("test の結果：落ちた・ない", [todo.judge([{"id": 1, "status": "completed", "conclusion": "failure"}]), todo.judge([])], ["落ちた", "まだ"])
+M = pr(21, "【a】作る", [(T(2), "【b】賛成"), (T(2), "【c】賛成")], T(3))
+case("取り込んだだけのコミットなら、前の立場を数える", [x[:6] for x in todo.compute(N, [dict(M, stance_from=T(1))], NOW)[0]["a"]], ["マージできる"])
+case("中身が変わったら、立場を求め直す", [x[:5] for x in todo.compute(N, [dict(M, stance_from=T(3))], NOW)[0]["b"]], ["立場を表す"])
+
 print(f"{ok + len(ng)}件中 {ok}件が想定どおり")
 for x in ng:
     print("NG", x)

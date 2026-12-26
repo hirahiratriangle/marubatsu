@@ -149,7 +149,7 @@ try:
     with open(parent, "w", encoding="utf-8") as f:
         f.write(json.dumps(assistant({"type": "text", "text": EMAIL}), ensure_ascii=False) + "\n")
     a = type("A", (), dict(records=os.path.join(tmp, "rec"), run_id="1", event="t", start="0", exit="0",
-                           parent=parent, transcripts="", guard_diff="", stderr="", runs_dir=os.path.join(tmp, "private")))()
+                           parent=parent, transcripts="", guard_log="", stderr="", runs_dir=os.path.join(tmp, "private")))()
     import contextlib, io
     with contextlib.redirect_stdout(io.StringIO()):
         records.end(a)
@@ -177,6 +177,37 @@ check("往復：wakes/ に往復の回数と最後の往復の時刻", wake["rou
       json.dumps(wake, ensure_ascii=False))
 out = subprocess.run([sys.executable, R, "last-round-start", "--records", rec], capture_output=True, text=True)
 check("往復：最後の起動の、最後の往復の時刻を出す", out.stdout.strip() == "2026-12-16T07:20:00Z", out.stdout)
+
+# 9. 止めた操作の記録（Git に登録されていないファイルからも数える。marubatsu #30）
+app = tempfile.mkdtemp(prefix="recordstest-guard-")
+subprocess.run(["git", "init", "-q", app], check=True)
+git = lambda *x: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *x], cwd=app, check=True)  # noqa: E731
+git("commit", "-q", "--allow-empty", "-m", "x")
+os.makedirs(os.path.join(app, "docs", "records"))
+glog = os.path.join(app, "docs", "records", "guard-log.jsonl")
+row = lambda why: json.dumps({"agent": "jissou", "article": "第4条6", "reason": why}, ensure_ascii=False) + "\n"  # noqa: E731
+
+
+def stopped(run_id):
+    rec = os.path.join(app, "rec")
+    subprocess.run([sys.executable, R, "end", "--records", rec, "--run-id", run_id, "--event", "t", "--start", "0", "--exit", "0",
+                    "--parent", "", "--guard-log", glog], capture_output=True, text=True, check=True, env=dict(os.environ, AGENTS_GH_TOKEN="himitsu-no-atai"))
+    f = os.path.join(rec, "guard", run_id + ".jsonl")
+    n = [json.loads(l) for l in open(records.wakes_file(rec), encoding="utf-8")][-1]["guard_stops"]
+    return n, [json.loads(l)["reason"] for l in open(f, encoding="utf-8")] if os.path.exists(f) else []
+
+
+check("止めた操作：記録のファイルがなければ 0", stopped("1") == (0, []))
+with open(glog, "w", encoding="utf-8") as f:
+    f.write(row("一つめ") + "こわれた行\n" + row(EMAIL + " を含む") + row("himitsu-no-atai を含む"))
+n, why = stopped("2")
+check("止めた操作：登録されていないファイルから数える", n == 3 and why[0] == "一つめ", str((n, why)))
+check("止めた操作：個人情報とトークンは残さない", not any(EMAIL in x or "himitsu" in x for x in why) and "を含む" in why[1], str(why))
+git("add", "docs"); git("commit", "-q", "-m", "記録")
+check("止めた操作：もとからあった行は数えない", stopped("3")[0] == 0)
+with open(glog, "a", encoding="utf-8") as f:
+    f.write(row("新しい"))
+check("止めた操作：書き足した行だけを数える", stopped("4") == (1, ["新しい"]), str(stopped("5")))
 
 # 8. moved.py：Issue・PR・コメント・レビューのどれかが動いたか（偽の gh で）
 M = os.path.join(HERE, "moved.py")

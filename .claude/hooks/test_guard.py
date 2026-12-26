@@ -47,6 +47,7 @@ def few(t, skip=()):
     """見る3体（test・hantai・youken）だけの立場。test は賛成"""
     return [say(t, f"【{n}】{'賛成' if n == 'test' else '意見なし'}。理由") for n in ("test", "hantai", "youken") if n not in skip]
 T = "2026-12-16T02:00:00Z"
+def c3(*oids): return [{"committedDate": f"2026-12-16T0{t}:00:00Z", "oid": o} for t, o in zip((1, 3, 4), oids)]
 PRS = {
     5:  {"title": "【youken】要件", "author": A, "commits": C1, "comments": all9(T), "reviews": []},
     8:  {"title": "【jissou】実装", "author": A, "commits": C1, "comments": all9(T), "reviews": []},
@@ -74,7 +75,14 @@ PRS = {
     27: {"title": "【jissou】要件", "author": A, "commits": C1, "comments": few(T), "reviews": []},
     28: {"title": "【jissou】要件", "author": A, "commits": C1, "comments": few(T), "reviews": []},
     29: {"title": "【jissou】実装", "author": A, "commits": C1, "comments": all9(T), "reviews": [], "body": "もとのPR：#92"},
+    # 中身が同じコミット（第6条6）。30：develop を取り込んだだけ、31：最後のコミットで中身が変わった、32：比べられない、33：変えて戻した
+    30: {"title": "【jissou】実装", "author": A, "commits": c3("s1", "s2"), "comments": all9(T), "reviews": [], "baseRefName": "develop"},
+    31: {"title": "【jissou】実装", "author": A, "commits": c3("s1", "s3"), "comments": all9(T), "reviews": [], "baseRefName": "develop"},
+    32: {"title": "【jissou】実装", "author": A, "commits": c3("s1", "s9"), "comments": all9(T), "reviews": [], "baseRefName": "develop"},
+    33: {"title": "【jissou】実装", "author": A, "commits": c3("s1", "s3", "s2"), "comments": all9(T), "reviews": [], "baseRefName": "develop"},
+    34: {"title": "【jissou】実装", "author": A, "commits": c3("s1", "s2"), "comments": all9(T, hantai="反対"), "reviews": [], "baseRefName": "develop"},
 }
+BLOBS = {"s1": "b1", "s2": "b1", "s3": "b2"}
 REQ = "docs/requirements/1-a.md"
 PATCHES = {
     20: [("tests/a.test.js", "+x"), ("docs/backlog/1.md", "+| A1 | 1 | 1 | 済 |")], 21: [("tests/a.test.js", "+x"), ("app/app.js", "+x")],
@@ -96,9 +104,12 @@ for n, pr in PRS.items():
     if n != 5: cases += f"'pr view {n} '*) echo develop;; "
 with open(os.path.join(BIN, "gh"), "w") as f:
     cases += "*'/pulls/90') echo '{\"merged_at\": null}';; *'/pulls/91') echo '{\"merged_at\": \"2026-12-16T01:00:00Z\"}';; "
+    for o, b in BLOBS.items():
+        cases += f"*'/compare/develop...{o}') echo '{{\"files\": [{{\"filename\": \"app/a.js\"}}]}}';; "
+        cases += f"*'/git/trees/{o}?recursive=1') echo '{{\"tree\": [{{\"path\": \"app/a.js\", \"mode\": \"100644\", \"sha\": \"{b}\"}}]}}';; "
     f.write("#!/bin/bash\ncase \"$*\" in " + cases +
             "'pr view 1 '*|'pr view 3 '*) echo main;; 'pr view 5 '*) echo agent/youken/kit;; 'pr view 6 '*) echo records;; "
-            "*issues/1\\ *|*issues/5\\ *|*issues/[89]\\ *|*issues/1[0-8]\\ *|*issues/2[0-9]\\ *) echo MEMBER;; *issues/2\\ *) echo NONE;; *issues/4\\ *) echo COLLABORATOR;; *) exit 1;; esac\n")
+            "*issues/1\\ *|*issues/5\\ *|*issues/[89]\\ *|*issues/1[0-8]\\ *|*issues/2[0-9]\\ *|*issues/3[0-9]\\ *) echo MEMBER;; *issues/2\\ *) echo NONE;; *issues/4\\ *) echo COLLABORATOR;; *) exit 1;; esac\n")
 os.chmod(os.path.join(BIN, "gh"), 0o755)
 env=dict(os.environ,CLAUDE_PROJECT_DIR=P,PATH=BIN+":"+os.environ["PATH"])
 def bash(c,cwd=P): return {"agent_id":"a","agent_type":"jissou","tool_name":"Bash","cwd":cwd,"tool_input":{"command":c}}
@@ -121,6 +132,38 @@ C=[
 ("使った量の記録を作り直す",bash('python3 .github/scripts/allocate.py rebuild --records x --runs y'),2),
 ("割り当てを自分で書き込む",bash('python3 .github/scripts/allocate.py apply --records x --agents .claude/agents'),2),
 ("見るふりをして書き込む",bash('python3 .github/scripts/allocate.py show; python3 .github/scripts/allocate.py record --records x'),2),
+# v1.24.0 読むだけのコマンドは止めない
+("ブランチを替えてから憲法を読む",bash("git checkout agent/jissou/x && cat CONSTITUTION.md | head -40"),0),
+("仕組みのファイルを読み、別にテストを流す",bash("sed -n 1,40p .github/scripts/backlog.py; cat .github/workflows/test.yml; node tests/a.mjs 2>&1 | tail -5"),0),
+("ほかの版の仕組みのファイルを読む",bash("git show origin/develop:.github/scripts/backlog.py | grep -n def | head; python3 try.py"),0),
+("絶対パスでバックログの確かめ",bash("cd /w/a; python3 -I /w/a/.claude/worktrees/agent-1/.github/scripts/backlog.py 5 2>&1 | tail -4"),0),
+("だれが見るかの確かめ",bash("python3 .github/scripts/reviewers.py 5 --repo o/r"),0),
+("仕組みのテストを流す",bash("python3 -I .github/scripts/test_todo.py && python3 .claude/hooks/test_guard.py"),0),
+("題に憲法の名前があるコミット",bash("git checkout -b agent/jissou/x && git commit -m '【jissou】CLAUDE.md の読み方を書く'"),0),
+# 読むだけのふりをして書き換えるもの・名前をほかのコマンドに渡すものは止める
+("読んでから書き換える",bash("cat .claude/hooks/guard.py; sed -i s/a/b/ .claude/hooks/guard.py"),2),
+("かっこの中で書き換える",bash("(cat CLAUDE.md); (rm CLAUDE.md)"),2),
+("変数に入れて消す",bash("F=.github/scripts/todo.py; cat $F; rm $F"),2),
+("移ってから消す",bash("cd .claude/hooks && cat guard.py && rm guard.py"),2),
+("繰り返しで消す",bash("for f in .github/scripts/*.py; do rm $f; done"),2),
+("名前をパイプで渡して消す",bash("ls .claude/hooks/guard.py | xargs rm"),2),
+("絞り込みをはさんで渡して消す",bash("echo CLAUDE.md | head -1 | xargs rm"),2),
+("かっこの外へパイプで渡す",bash("(echo CLAUDE.md) | xargs rm"),2),
+("コマンドの結果として渡して消す",bash("rm $(ls .claude/hooks/guard.py)"),2),
+("バッククォートで渡して消す",bash("rm `ls .claude/hooks/guard.py`"),2),
+("名前をファイルに書き出して渡す",bash("ls .claude/hooks/guard.py > /tmp/l; xargs rm < /tmp/l"),2),
+("前のコマンドの引数を使って消す",bash("cat CLAUDE.md; rm $_"),2),
+("読むコマンドを作り替える",bash("cat() { rm \"$1\"; }; cat CLAUDE.md"),2),
+("入れ子の $( … ) の中で消す",bash("echo \"$(rm $(echo -f) CLAUDE.md)\""),2),
+("tee で書く",bash("echo x | tee CLAUDE.md"),2),
+("sed の w で書く",bash("sed -n 's/a/b/w CLAUDE.md' x; python3 try.py"),2),
+("git の出力先にする",bash("git diff --output=CLAUDE.md; python3 try.py"),2),
+("git restore で戻す",bash("cat CLAUDE.md; git restore CLAUDE.md"),2),
+("道具の名前に続けて書き換える",bash("python3 .github/scripts/backlog.py;rm .github/scripts/backlog.py"),2),
+("似た名前の道具は動かさない",bash("python3 .github/scripts/backlog.py.x/../records.py"),2),
+("記録の仕組みを絶対パスで動かす",bash("python3 -I /w/.github/scripts/records.py end"),2),
+("かっこのすぐ後ろの main への push",bash("(true); git push origin main"),2),
+("かっこの中の main への push",bash("true;(git push origin main)"),2),
 ("憲法の改正案を書く（第16条。マージは人間）",write("CONSTITUTION.md"),0),
 ("worktree内で憲法の改正案を書く",write(".claude/worktrees/agent-1/CONSTITUTION.md"),0),
 ("worktree内の定義を書く",write(".claude/worktrees/agent-1/.claude/agents/test.md"),2),
@@ -229,6 +272,11 @@ C=[
 ("「全員で見る」と書かれたPRは、3体だけではマージしない",bash("gh pr merge 23 --squash"),2),
 ("3体のうち1体がまだのPR",bash("gh pr merge 24 --squash"),2),
 ("もとのPRがマージされていないPR",bash("gh pr merge 25 --squash"),2),
+("develop を取り込んだだけなら、前の立場でマージ",bash("gh pr merge 30 --squash"),0),
+("最後のコミットで中身が変わったら、立場を書き直す",bash("gh pr merge 31 --squash"),2),
+("中身を比べられなければ、立場を書き直す",bash("gh pr merge 32 --squash"),2),
+("変えて戻したあとは、立場を書き直す",bash("gh pr merge 33 --squash"),2),
+("中身が同じでも、前の反対は残る",bash("gh pr merge 34 --squash"),2),
 ("もとのPRがマージ済みのPR",bash("gh pr merge 26 --squash"),0),
 ("受け入れ条件の文を変えるPRは、3体だけではマージしない",bash("gh pr merge 27 --squash"),2),
 ("受け入れ条件を変えない要件の書き足しは、3体の立場でマージ",bash("gh pr merge 28 --squash"),0),

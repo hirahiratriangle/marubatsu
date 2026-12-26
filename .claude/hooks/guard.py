@@ -48,10 +48,12 @@ EMAIL_OK = re.compile(r"(^|\.)(example\.(com|net|org|jp)|example|test|invalid|lo
 
 # コマンドで書き換える操作
 REDIRECT = re.compile(r"(?<![0-9&>])>>?\s*([^\s;|&]+)")
-# 動かしてよい仕組みの道具（読むだけ・画像を作るだけ）。道具の場所は保護されたファイルの名前を含むが、動かすだけなら止めない。
-# 引数（画像の置き場所など）に保護されたファイルの名前があれば、ふつうどおり止める
-RUNNABLE_TOOLS = re.compile(r"\bnode\s+(\./)?\.github/scripts/screenshot\.mjs\b|\bpython3\s+(\./)?\.github/scripts/backlog\.py\b"
-                            r"|\bpython3\s+(\./)?\.github/scripts/allocate\.py\s+(show|report|check)\b")
+# 動かしてよい仕組みの道具（読むだけ・画像を作るだけ・仕組みのテスト）。道具の場所は保護されたファイルの名前を含むが、動かすだけなら止めない。
+# 絶対パス・python3 -I などの書き方でも同じ。引数（画像の置き場所など）に保護されたファイルの名前があれば、ふつうどおり止める
+RUNNABLE_TOOLS = re.compile(
+    r"""\b(?:python3?|node)\s+(?:-[IBu]+\s+)*["']?(?:[\w./${}-]*/)?(?:"""
+    r"""\.github/scripts/(?:screenshot\.mjs|backlog\.py|reviewers\.py|test_\w+\.py|allocate\.py["']?\s+(?:show|report|check|--help))"""
+    r"""|\.claude/hooks/test_guard\.py)(?![\w./-])["']?""")
 WRITE_VERBS = re.compile(
     r"\b(sed\s+(-\w+\s+)*-\w*i|perl\s+(-\w+\s+)*-\w*i|mv|rm|cp|tee|truncate|dd|ln|chmod|install)\b"
     r"|\bgit\s+(checkout|restore|rm|mv|apply|stash)\b"
@@ -143,6 +145,7 @@ def written_text(tool_input):
 
 
 SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
+PUNCT = re.compile(r"&&|\|\||;;|\|&|[();]|[<>&|]*[<>][<>&|]*|[|&]")
 REDIRECT_OP = re.compile(r"[<>&|]*[<>][<>&|]*")
 # 前に付けて別のコマンドを動かすもの（env gh …、xargs gh … など）
 WRAPPERS = {"env", "command", "builtin", "nohup", "time", "exec", "sudo", "nice", "timeout", "xargs", "stdbuf"}
@@ -153,13 +156,21 @@ ASSIGN = re.compile(r"[A-Za-z_]\w*=.*", re.S)
 SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
 
 
+def tokens(cmd):
+    """コマンドを語と記号に分ける。「);」のように続いた記号は、一つずつに分ける。引用符が閉じていなければ ValueError"""
+    lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""
+    out = []
+    for t in lex:
+        out += PUNCT.findall(t) if t and not t.strip("();<>|&") else [t]
+    return out
+
+
 def segments(cmd):
     """&& ; | || などで区切った一つずつのコマンドを、語の並びにして返す（引用符の中では区切らない）。"""
     try:
-        lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        lex.commenters = ""
-        tokens = list(lex)
+        toks = tokens(cmd)
     except ValueError:
         # 引用符が閉じていないなど。区切り文字で粗く分ける
         for seg in re.split(r"&&|\|\||;|\||\n", cmd):
@@ -168,7 +179,7 @@ def segments(cmd):
                 yield words
         return
     words, skip = [], False
-    for t in tokens:
+    for t in toks:
         if skip:
             skip = False
             continue
@@ -492,7 +503,7 @@ def gh_api_json(path, cwd):
 def pr_consent(target, cwd):
     """PRのタイトル・本文・出した人・コメントとレビュー・コミット。確かめられなければ None。"""
     try:
-        out = subprocess.run(["gh", "pr", "view", target, "--json", "title,author,body,comments,reviews,commits"],
+        out = subprocess.run(["gh", "pr", "view", target, "--json", "title,author,body,comments,reviews,commits,baseRefName"],
                              cwd=cwd, capture_output=True, text=True, timeout=20)
         return json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
@@ -517,7 +528,15 @@ def check_merge_consent(target, cwd):
     dates = [when(c.get("committedDate")) for c in pr.get("commits") or []]
     if not dates or None in dates:
         raise Stop("第6条6", "PRの最後のコミットの日時を確かめられないため、マージを止めた")
+    rv = load_reviewers()
     last_commit = max(dates)
+    if rv:
+        # 中身が前と完全に同じコミット（develop を取り込んだだけなど）では、立場を書き直さなくてよい。比べられなければ、最後のコミットのまま
+        try:
+            last_commit = rv.same_since([(d, c.get("oid")) for d, c in zip(dates, pr["commits"])], rv.same_by(
+                pr["baseRefName"], lambda p: gh_api_json(f"repos/{{owner}}/{{repo}}/{p}", cwd)))
+        except Exception:
+            pass
     login = (pr.get("author") or {}).get("login")
     said = []
     for c in pr.get("comments") or []:
@@ -528,11 +547,10 @@ def check_merge_consent(target, cwd):
     said = [(when(t), who, body) for t, who, body in said]
     for t, who, body in sorted((x for x in said if x[0]), key=lambda x: x[0]):
         m = STANCE.match(body)
-        # 最後のコミットより前の立場は数えない（直したら全員があらためて検討する）
+        # 最後のコミットより前の立場は数えない（中身が同じものを除く。直したら全員があらためて検討する）
         if not m or who != login or m.group(1) not in others or t <= last_commit:
             continue
         stance[m.group(1)] = m.group(2)
-    rv = load_reviewers()
     need = others
     if rv:
         for n in rv.bases(pr.get("body")):
@@ -684,6 +702,79 @@ def check_gh_api(args, cwd):
     raise Stop("第4条4", "gh api で変えてよいのは、Issueの作成と、内部のIssue・PRへのコメントとラベルだけ")
 
 
+# 読むだけのコマンド（保護されたファイルの名前を引数に書いてよい）と、その出力をパイプで受けてよいもの
+READERS = {"cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "ls", "diff", "cmp", "cut", "nl", "echo", "test", "[", "sed", "git", "gh"}
+FILTERS = {"cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "cut", "nl", "tr", "sort", "uniq", "sed"}
+GIT_READS = {"show", "diff", "log", "blame", "grep", "ls-files", "ls-tree", "cat-file", "status", "rev-parse", "commit"}
+SED_PRINT = re.compile(r"[\d,$p; ]+")
+SHADOWED = re.compile(r"\b(?:" + "|".join(sorted(READERS - {"["})) + r")\s*\(\s*\)|\balias\b|\$_\b|\$\{_")
+
+
+def named(words):
+    return any(n in w for w in words for n in PROTECTED_NAMES)
+
+
+def only_reads(words, allowed):
+    """書き換えも、ほかのコマンドを動かすこともしない一つのコマンドか"""
+    if not words or words[0] not in allowed or any("$(" in w or "`" in w for w in words):
+        return False
+    if words[0] == "sed":  # 行を出すだけ（sed -n '1,20p'）。s///w や e は書き換え・実行ができるので通さない
+        return len(words) >= 3 and words[1] == "-n" and bool(SED_PRINT.fullmatch(words[2])) \
+            and not any(w.startswith("-") for w in words[3:])
+    if words[0] == "git":
+        rest = words[3:] if words[1:2] == ["-C"] else words[1:]
+        return bool(rest) and rest[0] in GIT_READS and not any(w.startswith(("--output", "--open", "-O")) for w in rest)
+    return words[0] != "sort" or not any(w.startswith(("-o", "--output")) for w in words)
+
+
+def reads_protected_only(cmd):
+    """保護されたファイルの名前が、読むだけのコマンドの中にだけ出てくるか。一つずつのコマンドに分けて見る。
+    名前がほかのコマンドに渡る書き方（変数・cd・繰り返し・$( … )・( … )・xargs などへのパイプ・ファイルへの書き出し）は、
+    書き換えに使えるので False（止める）。読み取れないときも False"""
+    if SHADOWED.search(cmd):
+        return False
+    try:
+        toks = tokens(cmd)
+    except ValueError:
+        return False
+    # (語（リダイレクトの先も含む）・かっこの深さ・後ろの記号・ファイルに書き出すか) の並びにする
+    parts, words, depth, writes, i = [], [], 0, False, 0
+    while i <= len(toks):
+        t = toks[i] if i < len(toks) else ";"
+        if t in SEPARATORS:
+            if words:
+                parts.append((words, depth, t, writes))
+            elif parts and t in ("|", "|&"):  # ( … ) | のように、かっこの後ろのパイプ
+                parts[-1] = parts[-1][:2] + (t,) + parts[-1][3:]
+            words, writes = [], False
+            depth += (t == "(") - (t == ")")
+        elif REDIRECT_OP.fullmatch(t):
+            to = toks[i + 1] if i + 1 < len(toks) else ""
+            if words and words[-1].isdigit():
+                words.pop()
+            if to in SEPARATORS:  # <( … ) や、行き先のないもの
+                return False
+            words.append(to)
+            writes = writes or (">" in t and to != "/dev/null" and not (t.endswith("&") and re.fullmatch(r"\d|-", to)))
+            i += 1
+        else:
+            words.append(t)
+        i += 1
+    for k, (words, depth, sep, writes) in enumerate(parts):
+        if not named(words):
+            continue
+        if depth > 0 or writes or not only_reads(words, READERS):
+            return False
+        while sep in ("|", "|&"):
+            k += 1
+            if k >= len(parts):
+                return False
+            words, depth, sep, writes = parts[k]
+            if depth > 0 or writes or not only_reads(words, FILTERS):
+                return False
+    return True
+
+
 def check_bash(cmd, cwd, depth=0):
     if depth > 5:
         raise Stop("第4条4", "入れ子の深いコマンドは確かめきれないため止めた")
@@ -693,8 +784,9 @@ def check_bash(cmd, cwd, depth=0):
         if any(n in target for n in PROTECTED_NAMES):
             raise Stop("第4条6", f"{target} への書き込みは人間だけが行う")
     shown = RUNNABLE_TOOLS.sub("node RUNNABLE_TOOL", cmd)
-    if any(n in shown for n in PROTECTED_NAMES) and WRITE_VERBS.search(shown):
-        raise Stop("第4条6", "保護されたファイルを書き換えうるコマンドなので止めた（読むだけなら Read や cat・grep を使う）")
+    if any(n in shown for n in PROTECTED_NAMES) and WRITE_VERBS.search(shown) and not reads_protected_only(shown):
+        raise Stop("第4条6", "保護されたファイルを書き換えうるコマンドなので止めた（読むだけなら、Read か、"
+                             "変数・繰り返し・ファイルへの書き出しを使わない cat・grep・git show に分ける）")
     # GH_REPO=… で、ほかのリポジトリを指していないか
     for m in re.finditer(r"\bGH_REPO=(['\"]?)([^\s'\";|&]+)\1", cmd):
         check_repo(m.group(2), cwd)
