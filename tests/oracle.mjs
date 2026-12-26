@@ -40,3 +40,29 @@ export function reachable() {
   for (const first of ['o', 'x']) visit(Array(9).fill(null), first)
   return { boards: [...boards.values()], positions: [...positions.values()] }
 }
+
+// D6：mark がそのマスに打ったあと、両方が自分の結果をいちばん良くするように打ち続けたときの結果（mark の勝ち 2・引き分け 1・負け 0）
+const outcomes = new Map()
+function outcome(board, turn, mark) { // turn が次に打つ
+  const { result } = judge(board)
+  if (result !== 'playing') return result === 'draw' ? 1 : result === mark ? 2 : 0
+  const key = board.map((m) => m ?? '-').join('') + turn + mark
+  if (!outcomes.has(key)) {
+    const all = weakCandidates(board).map((i) => outcome(board.with(i, turn), other(turn), mark))
+    outcomes.set(key, turn === mark ? Math.max(...all) : Math.min(...all))
+  }
+  return outcomes.get(key)
+}
+
+// D7：me（コンピューターの印）の候補（番号の小さい順）。strength は 'weak'・'normal'・'strong'
+export function candidates(board, me, strength) {
+  const free = weakCandidates(board)
+  if (strength === 'weak') return free
+  for (const mark of [me, other(me)]) { // D5：そろうマス
+    const lined = free.filter((i) => judge(board.with(i, mark)).result === mark)
+    if (lined.length) return lined
+  }
+  if (strength === 'normal') return free
+  const values = free.map((i) => outcome(board.with(i, me), other(me), me))
+  return free.filter((_, n) => values[n] === Math.max(...values))
+}

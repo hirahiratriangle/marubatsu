@@ -1,17 +1,19 @@
-// #5 の受け入れ条件のテスト（反復 1：A1〜A13）。要件の「確かめ方：」のとおりに見る。
+// #5 の受け入れ条件のテスト（A15・A16 の計算は rules.test.mjs）。要件の「確かめ方：」のとおりに見る。
 // マスは番号（(行-1)*3+(列-1)）で書く。一つのゲームは、打つ順にマスを並べた配列で表す
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import { cpSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { after, before, describe, test } from 'node:test'
 import { launch, serve } from './browser.mjs'
-import { judge, LINES, reachable, weakCandidates } from './oracle.mjs'
+import { candidates, judge, LINES, reachable, weakCandidates } from './oracle.mjs'
 
 const app = join(import.meta.dirname, '../app')
 const Rules = createRequire(import.meta.url)(join(app, 'rules.js'))
 
-const YOU = 'o' // 反復 1 では、遊ぶ人の印は ○、相手はよわいに固定
+const YOU = 'o' // 指定がなければ、遊ぶ人の印は ○、相手はよわい
 const CPU = 'x'
 const CELLS = [0, 1, 2, 3, 4, 5, 6, 7, 8]
 const id = (i) => `#cell-${Math.floor(i / 3) + 1}-${(i % 3) + 1}`
@@ -36,11 +38,13 @@ function winning(first, winner, line) {
   throw new Error('筋書きを作れない')
 }
 
+const other = (mark) => (mark === 'o' ? 'x' : 'o')
+
 // 一手ごとの盤面
-function boardsOf(game, first) {
+function boardsOf(game, first, you = YOU) {
   const board = Array(9).fill(null)
   return game.map((i, n) => {
-    board[i] = (n % 2 === 0) === (first === 'you') ? YOU : CPU
+    board[i] = (n % 2 === 0) === (first === 'you') ? you : other(you)
     return [...board]
   })
 }
@@ -68,7 +72,12 @@ after(async () => {
   await server?.close()
 })
 
-const open = (games, screen = 'phone', url = server.url) => browser.open(url, { screen, random: randomFor(games) })
+// よわいを選んで開く（要件「受け入れ条件」の前書き）
+async function open(games, screen = 'phone', url = server.url) {
+  const page = await browser.open(url, { screen, random: randomFor(games) })
+  await press(page, '#strength-weak', screen)
+  return page
+}
 
 async function press(page, selector, screen = 'phone') {
   if (screen === 'phone') return page.tap(selector)
@@ -85,13 +94,13 @@ const state = (page) => page.evaluate(() => ({
 const waitText = (page, start) => page.waitFor((s) => document.querySelector('#status').innerText.startsWith(s), start)
 
 // 筋書きを until 手目まで進める（書かなければ終局まで）。ボタンは押してあること
-async function play(page, game, first, { screen = 'phone', from = 0, until = game.length } = {}) {
+async function play(page, game, first, { screen = 'phone', from = 0, until = game.length, you = YOU } = {}) {
   for (let n = from; n < until; n++) {
     const mine = (n % 2 === 0) === (first === 'you')
     if (mine) await press(page, id(game[n]), screen)
     else await page.waitFor((selector) => !document.querySelector(selector).getAttribute('aria-label').endsWith('空き'), id(game[n]))
   }
-  assert.deepEqual((await state(page)).board, until ? boardsOf(game, first)[until - 1] : Array(9).fill(null))
+  assert.deepEqual((await state(page)).board, until ? boardsOf(game, first, you)[until - 1] : Array(9).fill(null))
 }
 async function playAll(page, games) {
   for (const [n, game] of games.entries()) {
@@ -257,6 +266,7 @@ describe('反復 1', { concurrency: 3 }, () => {
   test('A7 画面のコンピューターが、同じ局面と乱数で同じマスに打つ', async () => {
     const random = [0.3, 0.95, 0]
     const page = await browser.open(server.url, { random })
+    await page.tap('#strength-weak')
     await page.tap('#play')
     let board = Array(9).fill(null)
     for (const value of random) {
@@ -603,5 +613,466 @@ describe('反復 1', { concurrency: 3 }, () => {
       await play(page, game, firstOf(n), { from: 1 })
       await check('もう一度遊ぶ')
     }
+  })
+})
+
+// ---- 反復 2：印と強さを選ぶゲーム ----
+
+const pick = (board, me, strength, value) => {
+  const cells = candidates(board, me, strength)
+  return cells[Math.floor(value * cells.length)]
+}
+
+// n 番目のゲームを、選んだ印 mark と強さで、goal（'you'・'computer'・'draw'）で終わらせる筋書きと乱数
+function plan(n, { mark = 'o', strength = 'weak', goal }) {
+  const wanted = { you: mark, computer: other(mark), draw: 'draw' }[goal]
+  const visit = (board, who, game, random) => {
+    const { result } = judge(board)
+    if (result !== 'playing') return result === wanted ? { game, random } : null
+    const mine = who === 'you'
+    const cells = candidates(board, mine ? mark : other(mark), mine ? 'weak' : strength)
+    for (const [k, i] of cells.entries()) {
+      const found = visit(board.with(i, mine ? mark : other(mark)), mine ? 'computer' : 'you', [...game, i], mine ? random : [...random, (k + 0.5) / cells.length])
+      if (found) return found
+    }
+    return null
+  }
+  const found = visit(Array(9).fill(null), firstOf(n), [], [])
+  if (!found) throw new Error(`筋書きを作れない：${n} ${mark} ${strength} ${goal}`)
+  return { mark, strength, goal, first: firstOf(n), ...found }
+}
+const RESULT = { you: 'あなたの勝ち', computer: 'あなたの負け', draw: '引き分け' }
+const openPlans = (plans) => browser.open(server.url, { random: plans.flatMap(({ random }) => random) })
+const select = async (page, { mark, strength }) => {
+  await page.tap(`#mark-${mark}`)
+  await page.tap(`#strength-${strength}`)
+}
+const selected = (page) => page.evaluate(() => [...document.querySelectorAll('input:checked')].map((input) => input.value))
+const playPlan = (page, { game, first, mark }, more) => play(page, game, first, { ...more, you: mark })
+const scores = (page) => page.evaluate(() => ['win', 'lose', 'draw'].map((key) => Number(document.querySelector(`#score-${key}`).innerText.match(/^(?:勝ち|負け|引き分け) (\d+)$/)[1])))
+const startsWith = async (page, n) => assert.ok((await state(page)).text[0].startsWith(['あなたの番', 'コンピューターの番'][n % 2]))
+const keyPress = async (page, name, more) => { await page.keyDown(name, more); await page.keyUp(name, more) }
+const active = (page) => page.evaluate(() => document.activeElement.id)
+// Tab か Shift+Tab だけで selector へ移る
+async function focusTo(page, selector) {
+  for (let n = 0; n < 40; n++) {
+    if (`#${await active(page)}` === selector) return
+    const back = await page.evaluate((s) => Boolean(document.activeElement.compareDocumentPosition(document.querySelector(s)) & Node.DOCUMENT_POSITION_PRECEDING), selector)
+    await keyPress(page, 'Tab', back ? { modifiers: 8 } : {})
+  }
+  throw new Error(`${selector} へ移れない`)
+}
+const darkest = (image) => {
+  let least = 255
+  for (let y = 0; y < image.height; y++) for (let x = 0; x < image.width; x++) least = Math.min(least, gray(image.at(x, y)))
+  return least
+}
+
+describe('反復 2', { concurrency: 3 }, () => {
+  for (const [name, marks] of [['× のまま', ['x', 'x', 'x', 'x']], ['○・×・×・○', ['o', 'x', 'x', 'o']]]) {
+    test(`A14 印を${name}で 4 ゲーム続けても、選んだ印で打て、先手は交代する`, async () => {
+      const plans = marks.map((mark, n) => plan(n, { mark, goal: 'you' }))
+      const page = await openPlans(plans)
+      assert.deepEqual(await selected(page), ['o', 'normal'])
+      for (const [n, one] of plans.entries()) {
+        await select(page, one)
+        await page.tap('#play')
+        await startsWith(page, n)
+        await playPlan(page, one) // 印も含めて盤面を比べる
+        assert.equal((await state(page)).text[0], RESULT.you)
+      }
+    })
+  }
+
+  test('A17 最初はふつう。対局中は、指でもキーでも変えられず、変えられないことが画像で分かる', async () => {
+    const page = await openPlans([plan(0, { strength: 'normal', goal: 'draw' })])
+    assert.deepEqual(await selected(page), ['o', 'normal'])
+    const shades = async () => [darkest(await page.shot('#mark-x')), darkest(await page.shot('#strength-strong')), darkest(await page.shot('#strength-normal'))]
+    assert.ok((await shades()).every((v) => v < 40))
+    await page.tap('#play')
+    // 番ごとに：指で押し、押してフォーカスが移った選択肢でスペース、二つの組のそれぞれへ Tab で移って矢印キーとスペース。
+    // 値が変わらず、画像で押せないことが分かる。値は一つ操作するたびに見る（右と左のように、続けると元へ戻る操作があるため）
+    const tryAll = async (turn) => {
+      const unchanged = async (what) => assert.deepEqual(await selected(page), ['o', 'normal'], `${turn} ${what}`)
+      for (const option of ['#mark-x', '#strength-weak', '#strength-strong']) {
+        await page.tap(option)
+        await sleep(250) // すぐに押すと、間違った作りでも click が出ない
+        await unchanged(`${option} を指で`)
+        await keyPress(page, ' ')
+        await unchanged(`${option} でスペース`)
+      }
+      for (const option of ['#mark-o', '#strength-normal']) {
+        await focusTo(page, option)
+        for (const name of ['ArrowRight', 'ArrowLeft', ' ']) {
+          await keyPress(page, name)
+          await unchanged(`${option} から「${name}」`)
+        }
+      }
+      assert.ok((await shades()).every((v) => v > 70))
+      assert.ok((await state(page)).text[0].startsWith(turn))
+    }
+    await tryAll('あなたの番')
+    await page.evaluate(() => { window.setTimeout = () => 0 }) // コンピューターに打たせず、番のまま操作して画像を撮る
+    await page.tap(id(4))
+    await tryAll('コンピューターの番')
+  })
+
+  for (const [name, target, down, up] of [
+    ['指', '#strength-strong', (page) => page.touchStart('#strength-strong'), (page) => page.touchEnd()],
+    ['矢印キー', '#strength-weak', async (page) => {
+      await focusTo(page, '#strength-weak')
+      await page.keyDown('ArrowRight')
+      await page.keyDown('ArrowRight', { autoRepeat: true })
+    }, async (page) => {
+      await page.keyDown('ArrowRight', { autoRepeat: true })
+      await page.keyUp('ArrowRight')
+    }],
+    ['スペース', '#strength-strong', async (page) => {
+      await page.tap('#strength-strong') // フォーカスだけが移る
+      await sleep(250) // すぐに押すと、間違った作りでも click が出ない（#23 の test の実験）
+      assert.equal(await active(page), 'strength-strong')
+      await page.keyDown(' ')
+    }, async (page) => {
+      await page.keyDown(' ', { autoRepeat: true })
+      await page.keyUp(' ')
+    }],
+  ]) {
+    test(`A17 終局する番に${name}で押し始め、結果が出てから離しても、選択は変わらない`, async () => {
+      const one = plan(0, { goal: 'computer' })
+      const page = await openPlans([one])
+      await page.tap('#strength-weak')
+      await page.tap('#play')
+      await playPlan(page, one, { until: one.game.length - 1 })
+      await down(page)
+      assert.match((await state(page)).text[0], /^コンピューターの番/)
+      assert.deepEqual(await selected(page), ['o', 'weak']) // 矢印キーは、三回とも効くと一周して元へ戻るので、途中でも見る
+      await waitText(page, RESULT.computer)
+      await up(page)
+      await sleep(300)
+      assert.deepEqual(await selected(page), ['o', 'weak'])
+      if (name === '指') await page.tap(target)
+      else await keyPress(page, name === 'スペース' ? ' ' : 'ArrowRight')
+      assert.deepEqual(await selected(page), ['o', name === '矢印キー' ? 'normal' : 'strong'])
+    })
+  }
+
+  // 中央だけでなく、選択肢の四角の隅（角を丸めた外側）から押し始める場合と、隅で離す場合も見る。
+  // どちらも指かマウスの一回の押し方で、終局の前に押し始め、結果が出てから離す
+  for (const screen of ['phone', 'mouse']) {
+    test(`A17 終局する番に選択肢の四隅を押し始めるか、隅で離しても、選択は変わらない（${screen}）`, async () => {
+      const one = plan(0, { goal: 'computer' })
+      const page = await browser.open(server.url, { screen, random: Array(9).fill(one.random).flat() })
+      const { x, y, width, height } = await page.box('#strength-strong')
+      const middle = { x: x + width / 2, y: y + height / 2 }
+      const corners = [1, width - 1].flatMap((dx) => [1, height - 1].map((dy) => ({ x: x + dx, y: y + dy })))
+      // [押し始め, 離し]。指は、大きくずらすと click にならないので、同じ点だけ
+      const cases = corners.flatMap((corner) => screen === 'phone' ? [[corner, corner]] : [[corner, corner], [corner, middle], [middle, corner]])
+      for (const [from, to] of cases) {
+        await page.reload()
+        await press(page, '#strength-weak', screen)
+        await press(page, '#play', screen)
+        await play(page, one.game, one.first, { screen, until: one.game.length - 1 })
+        await page.pressAt(from)
+        assert.match((await state(page)).text[0], /^コンピューターの番/)
+        await waitText(page, RESULT.computer)
+        await page.releaseAt(to)
+        await sleep(100)
+        assert.deepEqual(await selected(page), ['o', 'weak'], JSON.stringify([from, to]))
+      }
+    })
+  }
+
+  test('A17 勝ちと負けのあとに印と強さを変えても、盤面と結果は変わらない', async () => {
+    const plans = [plan(0, { goal: 'you' }), plan(1, { mark: 'x', strength: 'strong', goal: 'computer' })]
+    const page = await openPlans(plans)
+    for (const one of plans) {
+      await select(page, one)
+      await page.tap('#play')
+      await playPlan(page, one)
+      const at = await state(page)
+      assert.equal(at.text[0], RESULT[one.goal])
+      for (const mark of ['o', 'x']) for (const strength of ['weak', 'normal', 'strong']) {
+        await select(page, { mark, strength })
+        assert.deepEqual(await selected(page), [mark, strength])
+        assert.deepEqual(await state(page), at)
+      }
+    }
+  })
+
+  // コンピューターが先手のゲームで、選んだ強さが、ほかの二つの強さと（ふつう・つよいは、印の取り違えとも）違うマスに打つ所まで進める
+  function telling(mark, strength) {
+    const cpu = other(mark)
+    const rivals = ['weak', 'normal', 'strong'].filter((s) => s !== strength).map((s) => (board, value) => pick(board, cpu, s, value))
+    if (strength !== 'weak') rivals.push((board, value) => pick(board, mark, strength, value))
+    const visit = (board, game, random, left) => {
+      if (!left.length) return { game, random }
+      if (judge(board).result !== 'playing') return null
+      if (game.length % 2 === 1) {
+        for (const i of candidates(board, mark, 'weak')) {
+          const found = visit(board.with(i, mark), [...game, i], random, left)
+          if (found) return found
+        }
+        return null
+      }
+      for (const value of [0.05, 0.3, 0.55, 0.8, 0.99]) {
+        const i = pick(board, cpu, strength, value)
+        const found = visit(board.with(i, cpu), [...game, i], [...random, value], left.filter((rival) => rival(board, value) === i))
+        if (found) return found
+      }
+      return null
+    }
+    const found = visit(Array(9).fill(null), [], [], rivals)
+    assert.ok(found, '見分けられる局面がない')
+    return { mark, strength, first: 'computer', ...found }
+  }
+  for (const mark of ['o', 'x']) for (const strength of ['weak', 'normal', 'strong']) {
+    test(`A17 終局後に ${mark} と ${strength} を選ぶと、次のゲームはその強さで打つ`, async () => {
+      const plans = [plan(0, { strength: strength === 'weak' ? 'normal' : 'weak', goal: 'computer' }), telling(mark, strength)]
+      const page = await openPlans(plans)
+      for (const one of plans) {
+        await select(page, one)
+        await page.tap('#play')
+        await playPlan(page, one)
+      }
+    })
+  }
+
+  test('A17 強さを変えながら 4 ゲーム続けても、先手は交代する', async () => {
+    const plans = ['normal', 'weak', 'weak', 'strong'].map((strength, n) => plan(n, { strength, goal: 'draw' }))
+    const page = await openPlans(plans)
+    for (const [n, one] of plans.entries()) {
+      if (n) await page.tap(`#strength-${one.strength}`)
+      await page.tap('#play')
+      await startsWith(page, n)
+      await playPlan(page, one)
+    }
+  })
+
+  test('A18 成績は終局のたびに一つだけ増え、ほかの操作では変わらず、読み込み直すと 0 に戻る', async () => {
+    const plans = [
+      { goal: 'you' }, { mark: 'x', strength: 'normal', goal: 'you' }, { mark: 'x', goal: 'computer' },
+      { strength: 'strong', goal: 'draw' }, { mark: 'x', strength: 'strong', goal: 'computer' },
+    ].map((one, n) => plan(n, one))
+    const page = await openPlans(plans)
+    const expected = [0, 0, 0]
+    assert.deepEqual(await scores(page), expected)
+    for (const one of plans) {
+      await select(page, one)
+      await page.tap('#play')
+      await playPlan(page, one, { until: one.game.length - 1 })
+      assert.deepEqual(await scores(page), expected)
+      await playPlan(page, one, { from: one.game.length - 1 })
+      expected[['you', 'computer', 'draw'].indexOf(one.goal)]++
+      assert.equal((await state(page)).text[0], RESULT[one.goal])
+      assert.deepEqual(await scores(page), expected)
+      for (const i of CELLS) await page.tap(id(i))
+      await select(page, { mark: other(one.mark), strength: 'normal' })
+      assert.deepEqual(await scores(page), expected)
+    }
+    await page.tap('#play')
+    assert.deepEqual(await scores(page), expected)
+    assert.match(await page.text('#note'), /読み込み直すと 0 に戻/)
+    await page.reload()
+    assert.deepEqual(await scores(page), [0, 0, 0])
+    assert.deepEqual(await selected(page), ['o', 'normal'])
+  })
+
+  for (const strength of ['weak', 'normal', 'strong']) {
+    test(`A19 10 勝と 10 敗で、そのあとの 2 ゲーム（${strength}）が同じになる`, async () => {
+      const tail = [10, 11].map((n) => plan(n, { mark: 'x', strength, goal: 'draw' }))
+      const run = async (goal) => {
+        const past = Array.from({ length: 10 }, (_, n) => plan(n, { goal }))
+        const page = await openPlans([...past, ...tail])
+        const seen = []
+        for (const one of [...past, ...tail]) {
+          await select(page, one)
+          await page.tap('#play')
+          if (past.includes(one)) { await playPlan(page, one); continue }
+          for (let n = 0; n <= one.game.length; n++) {
+            await playPlan(page, one, { from: Math.max(0, n - 1), until: n })
+            seen.push(await page.evaluate(() => {
+              const root = document.documentElement.cloneNode(true)
+              root.querySelector('#score').remove()
+              return [root.outerHTML, ...[...document.querySelectorAll('input')].map((input) => input.checked)]
+            }))
+          }
+        }
+        return { seen, scores: await scores(page) }
+      }
+      const [won, lost] = await Promise.all([run('you'), run('computer')])
+      assert.deepEqual([won.scores, lost.scores], [[10, 0, 2], [0, 10, 2]])
+      assert.deepEqual(won.seen, lost.seen)
+    })
+  }
+
+  test('A20 コンピューターが最後に打ったマスだけに、白黒でも分かる目印が付く', async () => {
+    const plans = [plan(0, { goal: 'computer' }), plan(1, { mark: 'x', goal: 'draw' }), plan(2, { goal: 'computer' })]
+    const page = await openPlans(plans)
+    const marked = async () => {
+      const image = await page.shot()
+      const found = []
+      for (const i of CELLS) { // 左上の隅の三角。中は暗く、そろった列の枠（縁から 8px まで）とのあいだは明るい
+        const { x, y } = await page.box(id(i))
+        const [inside, gap] = [gray(image.at(x + 13, y + 13)), gray(image.at(x + 9, y + 20))]
+        assert.ok(gap > 180, `${id(i)} ${gap}`)
+        if (inside < 120) found.push(i)
+        else assert.ok(inside > 180, `${id(i)} ${inside}`)
+      }
+      return { found, image }
+    }
+    for (const one of plans) {
+      await select(page, one)
+      await page.tap('#play')
+      assert.deepEqual((await marked()).found, [])
+      for (let n = 1; n <= one.game.length; n++) {
+        await playPlan(page, one, { from: n - 1, until: n })
+        const last = one.game.slice(0, n).findLast((_, k) => (k % 2 === 0) === (one.first === 'computer'))
+        assert.deepEqual((await marked()).found, last === undefined ? [] : [last])
+      }
+      if (one.goal !== 'computer') continue
+      const { x, y } = await page.box(id(one.game.at(-1))) // 勝った手のマスには、そろった列の枠もある
+      assert.ok(gray((await marked()).image.at(x + 5, y + 44)) < 80)
+    }
+  })
+
+  test('A21 キーだけで 2 ゲーム遊べ、位置が見え、名前と番の変化が読み上げに伝わる', async () => {
+    const plans = [plan(0, { goal: 'you' }), plan(1, { mark: 'x', goal: 'draw' })]
+    const page = await openPlans(plans)
+    await focusTo(page, '#strength-normal')
+    await keyPress(page, 'ArrowLeft')
+    assert.deepEqual(await selected(page), ['o', 'weak'])
+    for (const [n, { game, first, mark }] of plans.entries()) {
+      if (mark === 'x') {
+        await focusTo(page, '#mark-o')
+        await keyPress(page, 'ArrowRight')
+        assert.deepEqual(await selected(page), ['x', 'weak'])
+      }
+      await focusTo(page, '#play')
+      await keyPress(page, n ? ' ' : 'Enter')
+      for (const [k, i] of game.entries()) {
+        if ((k % 2 === 0) === (first === 'you')) {
+          await focusTo(page, id(i))
+          await keyPress(page, k % 4 < 2 ? 'Enter' : ' ')
+          assert.equal(`#${await active(page)}`, id(i))
+        } else await page.waitFor((s) => !document.querySelector(s).getAttribute('aria-label').endsWith('空き'), id(i))
+      }
+      assert.deepEqual((await state(page)).board, boardsOf(game, first, mark).at(-1))
+    }
+    for (const selector of [id(4), '#play', '#mark-x', '#strength-weak']) { // キーの位置の枠が、四角の外側 3px に出る
+      const { x, y, height } = await page.box(selector)
+      const at = async () => gray((await page.shot()).at(Math.round(x) - 4, Math.round(y + height / 2)))
+      await focusTo(page, selector)
+      const on = await at()
+      await keyPress(page, 'Tab')
+      assert.ok(on < 150 && await at() > 230, selector)
+    }
+    const nodes = (await page.accessibility()).filter((node) => !node.ignored)
+    const names = (role) => nodes.filter((node) => node.role?.value === role).map((node) => node.name.value)
+    const { board } = await state(page)
+    assert.deepEqual(names('button').filter((name) => name !== 'もう一度遊ぶ').sort(), CELLS.map((i) => `${Math.floor(i / 3) + 1}行${(i % 3) + 1}列 ${{ o: '○', x: '×' }[board[i]] ?? '空き'}`))
+    assert.deepEqual(names('radiogroup'), ['あなたの印', '強さ'])
+    assert.deepEqual(names('radio'), ['○', '×', 'よわい', 'ふつう', 'つよい'])
+    assert.equal(names('status').length, 1)
+    assert.match(await page.evaluate(() => document.querySelector('[role=status]').innerText), /^引き分け/)
+  })
+
+  for (const [name, key] of [['Enter', 'Enter'], ['スペース', ' ']]) {
+    test(`A21 コンピューターの番に${name}を押し始め、番が変わって離しても置かれない`, async () => {
+      const page = await open([DRAW])
+      await page.tap('#play')
+      await play(page, DRAW, 'you', { until: 1 })
+      await focusTo(page, id(DRAW[2]))
+      await page.keyDown(key)
+      assert.match((await state(page)).text[0], /^コンピューターの番/)
+      await waitText(page, 'あなたの番')
+      const at = await state(page)
+      for (let n = 0; n < 5; n++) {
+        await page.keyDown(key, { autoRepeat: true })
+        await sleep(100)
+      }
+      await page.keyUp(key)
+      await sleep(300)
+      assert.deepEqual(await state(page), at)
+      await keyPress(page, key)
+      assert.equal((await state(page)).board[DRAW[2]], YOU)
+    })
+  }
+
+  test('A22 どの場面でも、送らずに成績・一言・選択・盤面・ボタンが全部見え、選択肢は 44px 以上で押せる', async () => {
+    const plans = Array.from({ length: 12 }, (_, n) => plan(n, { goal: n < 10 ? 'you' : 'draw' }))
+    const page = await openPlans(plans)
+    const check = async (usable) => {
+      const at = await page.evaluate(() => {
+        const rect = (node) => { const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, right: x + width, bottom: y + height, height } }
+        const { scrollWidth, scrollHeight } = document.documentElement
+        const text = [...document.querySelectorAll('#status p, #score span, #note, .choice span')].filter((node) => node.innerText).map((node) => {
+          const range = document.createRange(); range.selectNodeContents(node); return rect(range)
+        })
+        return { scrollWidth, scrollHeight, text, options: [...document.querySelectorAll('input')].map(rect), rest: [...document.querySelectorAll('button')].map(rect) }
+      })
+      assert.ok(at.scrollWidth <= 360 && at.scrollHeight <= 640, `${at.scrollWidth} × ${at.scrollHeight}`)
+      assert.equal(at.options.length, 5)
+      for (const r of [...at.text, ...at.options, ...at.rest]) assert.ok(r.x >= 0 && r.y >= 0 && r.right <= 360 && r.bottom <= 640, JSON.stringify(r))
+      assert.ok(at.options.every((r) => r.height >= 44))
+      if (!usable) return
+      for (const mark of ['x', 'o']) for (const strength of ['strong', 'normal', 'weak']) {
+        await select(page, { mark, strength })
+        assert.deepEqual(await selected(page), [mark, strength])
+      }
+    }
+    await check(true)
+    for (const one of plans) {
+      await page.tap('#play')
+      if (one.goal === 'you') { await playPlan(page, one); continue }
+      await check(false)
+      await playPlan(page, one, { until: 1 })
+      await check(false)
+      await playPlan(page, one, { from: 1 })
+      assert.equal((await scores(page))[0], 10)
+      await check(true)
+    }
+  })
+
+  const MESSAGE = 'ゲームを読み込めませんでした。ページを開き直してください。'
+  const unloaded = (page) => page.evaluate((message) => {
+    const visible = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'
+    const node = [...document.querySelectorAll('body *')].find((one) => one.children.length === 0 && one.textContent === message)
+    const { x, y, right, bottom } = node.getBoundingClientRect()
+    const { scrollWidth, scrollHeight } = document.documentElement
+    return {
+      shown: visible(node), inside: x >= 0 && y >= 0 && right <= 360 && bottom <= 640 && scrollWidth <= 360 && scrollHeight <= 640,
+      buttons: [...document.querySelectorAll('button, input')].filter(visible).length,
+    }
+  }, MESSAGE)
+
+  for (const name of ['rules.js', 'main.js', 'JavaScript を止める']) {
+    test(`A23 ゲームが動かないとき（${name}）は、読み込めなかった文だけが見える`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'marubatsu-app-'))
+      cpSync(app, dir, { recursive: true })
+      rmSync(join(dir, name), { force: true })
+      const broken = await serve(dir)
+      try {
+        const page = await browser.open(broken.url, { javascript: name.endsWith('.js') })
+        assert.deepEqual(await unloaded(page), { shown: true, inside: true, buttons: 0 })
+        await page.close()
+      } finally {
+        await broken.close()
+        rmSync(dir, { recursive: true })
+      }
+    })
+  }
+
+  test('A23 ふつうに動いたときは、どの場面でも読み込めなかった文が見えない', async () => {
+    const one = plan(0, { goal: 'you' })
+    const page = await openPlans([one])
+    const hidden = async () => assert.equal((await unloaded(page)).shown, false)
+    await hidden()
+    await page.tap('#strength-weak')
+    await page.tap('#play')
+    await hidden()
+    await playPlan(page, one, { until: 1 })
+    await hidden()
+    await playPlan(page, one, { from: 1 })
+    await hidden()
   })
 })
