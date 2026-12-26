@@ -46,6 +46,8 @@
   })
 
   // 印と強さの選択。input を選択肢の四角いっぱいに広げ、押し始めも click も input に届くようにする。
+  // label は使わない。角を丸めた input の外側の隅を押すと label が受けて input に click を送り、
+  // 押し始めの記録（下の B5）を通らないため
   // 対局中は disabled にせず（フォーカスが動くため）、aria-disabled にして操作を捨てる
   function choice(name, title, options) {
     const row = element('div', { id: name, class: 'choice', role: 'radiogroup', 'aria-labelledby': `${name}-title` })
@@ -53,10 +55,10 @@
     heading.textContent = title
     row.append(heading)
     const inputs = options.map(([value, text]) => {
-      const label = element('label', { class: 'option' })
+      const option = element('div', { class: 'option' })
       // autocomplete：読み込み直したときに、ブラウザが前の選択を戻さないようにする
-      const input = element('input', { type: 'radio', id: `${name}-${value}`, name, value, autocomplete: 'off' })
-      const caption = element('span')
+      const input = element('input', { type: 'radio', id: `${name}-${value}`, name, value, autocomplete: 'off', 'aria-label': text })
+      const caption = element('span', { 'aria-hidden': 'true' }) // 読み上げの名前は input が持つ（二度読ませない）
       caption.textContent = text
       input.addEventListener('click', (e) => {
         const dead = startedUnusable(input, e)
@@ -64,8 +66,8 @@
       })
       input.addEventListener('change', () => { chosen[name] = value })
       input.checked = chosen[name] === value
-      label.append(input, caption)
-      row.append(label)
+      option.append(input, caption)
+      row.append(option)
       return input
     })
     return { row, inputs }

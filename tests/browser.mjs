@@ -223,6 +223,17 @@ async function open({ send: sendAny, listeners }, url, { screen = 'phone', rando
     // ボタンを重ねて押すときは、button（'left'・'right'）と、そのあと押されている buttons（左 1・右 2 の和）も渡す
     mouseDown: (selector, button = 'left', buttons) => mouse('mousePressed', selector, button, buttons),
     mouseUp: (selector, button = 'left', buttons) => mouse('mouseReleased', selector, button, buttons),
+    // 画面の上の点 { x, y } で押し始め、点で離す（指かマウスかは screen で決まる）。四角の隅などを押すときに使う
+    pressAt: async (point) => {
+      if (phone) return send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point, button: 'none' })
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 })
+    },
+    releaseAt: async (point) => {
+      if (phone) return touchEnd() // 指は、押し始めた点で離れる
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point, button: 'left', buttons: 1 })
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 })
+    },
     // キー：'Tab'・'Enter'・' '・'ArrowLeft'・'ArrowRight'。Shift は { modifiers: 8 }。押したままの繰り返しは keyDown(名前, { autoRepeat: true })
     keyDown: (name, more) => key('keyDown', name, more),
     keyUp: (name, more) => key('keyUp', name, more),

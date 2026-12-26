@@ -746,6 +746,32 @@ describe('反復 2', { concurrency: 3 }, () => {
     })
   }
 
+  // 中央だけでなく、選択肢の四角の隅（角を丸めた外側）から押し始める場合と、隅で離す場合も見る。
+  // どちらも指かマウスの一回の押し方で、終局の前に押し始め、結果が出てから離す
+  for (const screen of ['phone', 'mouse']) {
+    test(`A17 終局する番に選択肢の四隅を押し始めるか、隅で離しても、選択は変わらない（${screen}）`, async () => {
+      const one = plan(0, { goal: 'computer' })
+      const page = await browser.open(server.url, { screen, random: Array(9).fill(one.random).flat() })
+      const { x, y, width, height } = await page.box('#strength-strong')
+      const middle = { x: x + width / 2, y: y + height / 2 }
+      const corners = [1, width - 1].flatMap((dx) => [1, height - 1].map((dy) => ({ x: x + dx, y: y + dy })))
+      // [押し始め, 離し]。指は、大きくずらすと click にならないので、同じ点だけ
+      const cases = corners.flatMap((corner) => screen === 'phone' ? [[corner, corner]] : [[corner, corner], [corner, middle], [middle, corner]])
+      for (const [from, to] of cases) {
+        await page.reload()
+        await press(page, '#strength-weak', screen)
+        await press(page, '#play', screen)
+        await play(page, one.game, one.first, { screen, until: one.game.length - 1 })
+        await page.pressAt(from)
+        assert.match((await state(page)).text[0], /^コンピューターの番/)
+        await waitText(page, RESULT.computer)
+        await page.releaseAt(to)
+        await sleep(100)
+        assert.deepEqual(await selected(page), ['o', 'weak'], JSON.stringify([from, to]))
+      }
+    })
+  }
+
   test('A17 勝ちと負けのあとに印と強さを変えても、盤面と結果は変わらない', async () => {
     const plans = [plan(0, { goal: 'you' }), plan(1, { mark: 'x', strength: 'strong', goal: 'computer' })]
     const page = await openPlans(plans)
