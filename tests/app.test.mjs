@@ -691,18 +691,23 @@ describe('反復 2', { concurrency: 3 }, () => {
     assert.ok((await shades()).every((v) => v < 40))
     await page.tap('#play')
     // 番ごとに：指で押し、押してフォーカスが移った選択肢でスペース、二つの組のそれぞれへ Tab で移って矢印キーとスペース。
-    // 値が変わらず、画像で押せないことが分かる
+    // 値が変わらず、画像で押せないことが分かる。値は一つ操作するたびに見る（右と左のように、続けると元へ戻る操作があるため）
     const tryAll = async (turn) => {
+      const unchanged = async (what) => assert.deepEqual(await selected(page), ['o', 'normal'], `${turn} ${what}`)
       for (const option of ['#mark-x', '#strength-weak', '#strength-strong']) {
         await page.tap(option)
         await sleep(250) // すぐに押すと、間違った作りでも click が出ない
+        await unchanged(`${option} を指で`)
         await keyPress(page, ' ')
+        await unchanged(`${option} でスペース`)
       }
       for (const option of ['#mark-o', '#strength-normal']) {
         await focusTo(page, option)
-        for (const name of ['ArrowRight', 'ArrowLeft', ' ']) await keyPress(page, name)
+        for (const name of ['ArrowRight', 'ArrowLeft', ' ']) {
+          await keyPress(page, name)
+          await unchanged(`${option} から「${name}」`)
+        }
       }
-      assert.deepEqual(await selected(page), ['o', 'normal'])
       assert.ok((await shades()).every((v) => v > 70))
       assert.ok((await state(page)).text[0].startsWith(turn))
     }
@@ -740,6 +745,7 @@ describe('反復 2', { concurrency: 3 }, () => {
       await playPlan(page, one, { until: one.game.length - 1 })
       await down(page)
       assert.match((await state(page)).text[0], /^コンピューターの番/)
+      assert.deepEqual(await selected(page), ['o', 'weak']) // 矢印キーは、三回とも効くと一周して元へ戻るので、途中でも見る
       await waitText(page, RESULT.computer)
       await up(page)
       await sleep(300)
